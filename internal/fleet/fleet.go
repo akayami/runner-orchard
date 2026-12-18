@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 type RunnerRef struct {
@@ -67,6 +69,9 @@ type Report struct {
 }
 type Host struct {
 	Report
+	// Version is the collector build, taken from its User-Agent; empty for
+	// collectors that predate version reporting.
+	Version  string    `json:"version,omitempty"`
 	Received time.Time `json:"received"`
 	Stale    bool      `json:"stale"`
 }
@@ -107,11 +112,12 @@ type Source struct {
 	Stale   bool       `json:"stale"`
 }
 type View struct {
-	Time    time.Time         `json:"time"`
-	Hosts   []Host            `json:"hosts"`
-	Runners []Runner          `json:"runners"`
-	Jobs    []Job             `json:"jobs"`
-	Sources map[string]Source `json:"sources"`
+	Time           time.Time         `json:"time"`
+	ConsoleVersion string            `json:"console_version"`
+	Hosts          []Host            `json:"hosts"`
+	Runners        []Runner          `json:"runners"`
+	Jobs           []Job             `json:"jobs"`
+	Sources        map[string]Source `json:"sources"`
 }
 type State struct {
 	mu       sync.RWMutex
@@ -135,7 +141,11 @@ func ValidScope(s string) bool { return len(s) <= 256 && scope.MatchString(s) }
 func finite(p *float64) bool {
 	return p == nil || (!math.IsNaN(*p) && !math.IsInf(*p, 0) && *p >= 0 && *p <= 100)
 }
-func (s *State) Ingest(r Report) error {
+func (s *State) Ingest(r Report) error { return s.IngestVersion(r, "") }
+
+// IngestVersion records a report together with the reporting collector's
+// version, which must already be validated (see version.FromUserAgent).
+func (s *State) IngestVersion(r Report, collectorVersion string) error {
 	if r.Schema != 1 || !identifier.MatchString(r.ID) || len(r.Name) < 1 || len(r.Name) > 128 || len(r.OS) > 32 || len(r.OSVersion) > 128 || len(r.Arch) > 32 || r.Cores < 1 || r.Cores > 4096 || len(r.Runners) > 32 || !finite(r.CPU) || !finite(r.CPUPeak) {
 		return errors.New("invalid host report")
 	}
@@ -173,7 +183,7 @@ func (s *State) Ingest(r Report) error {
 		return errors.New("host limit reached")
 	}
 	now := s.now().UTC()
-	s.hosts[r.ID] = Host{Report: r, Received: now}
+	s.hosts[r.ID] = Host{Report: r, Version: collectorVersion, Received: now}
 	points := s.history[r.ID]
 	cutoff := now.Add(-2 * time.Hour)
 	i := 0
@@ -251,7 +261,7 @@ func (s *State) Snapshot() View {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	now := s.now().UTC()
-	v := View{Time: now, Hosts: []Host{}, Runners: []Runner{}, Jobs: []Job{}, Sources: map[string]Source{}}
+	v := View{Time: now, ConsoleVersion: version.String(), Hosts: []Host{}, Runners: []Runner{}, Jobs: []Job{}, Sources: map[string]Source{}}
 	refs := map[RunnerRef][]string{}
 	for _, host := range s.hosts {
 		host.Stale = now.Sub(host.Received) > 45*time.Second

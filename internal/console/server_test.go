@@ -72,3 +72,26 @@ func TestStaticAssets(t *testing.T) {
 		}
 	}
 }
+
+func TestTelemetryRecordsCollectorVersion(t *testing.T) {
+	for ua, want := range map[string]string{"runner-orchard/v0.2.0": "v0.2.0", "Go-http-client/1.1": "", "runner-orchard/bad version": ""} {
+		state := fleet.New()
+		handler := Handler(state, Config{AllowedHosts: []string{"localhost"}})
+		req := httptest.NewRequest("POST", "/api/telemetry", strings.NewReader(`{"schema":1,"id":"host","name":"Host","cores":4}`))
+		req.Host = "localhost"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", ua)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != 204 {
+			t.Fatalf("%q: got %d", ua, w.Code)
+		}
+		view := state.Snapshot()
+		if got := view.Hosts[0].Version; got != want {
+			t.Errorf("%q: version %q, want %q", ua, got, want)
+		}
+		if view.ConsoleVersion == "" {
+			t.Error("console version missing from state")
+		}
+	}
+}

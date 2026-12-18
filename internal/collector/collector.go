@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/akayami/runner-orchard/internal/fleet"
+	"github.com/akayami/runner-orchard/internal/version"
 	"github.com/akayami/runner-orchard/internal/worker"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
@@ -317,6 +318,7 @@ func Run(ctx context.Context, c Config) error {
 				return e
 			}
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("User-Agent", version.UserAgent())
 			resp, e := client.Do(req)
 			ok := false
 			if e == nil {

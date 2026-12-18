@@ -22,6 +22,9 @@ import runner
 
 ROOT = Path(__file__).resolve().parents[1]
 MACOS = ROOT / "macos"
+# Release bundles ship prebuilt binaries here, so installing from one needs
+# neither Go nor Swift. A source checkout has no bin/ and builds locally.
+PREBUILT = ROOT / "bin"
 
 
 def console_url(value):
@@ -169,11 +172,16 @@ def save(path, value):
             os.unlink(temporary)
 
 
+def prebuilt(name):
+    path = PREBUILT / name
+    return path if path.is_file() and os.access(path, os.X_OK) else None
+
+
 def tools(cfg, noninteractive):
     formulas = {"xcodegen": "xcodegen", "xcbeautify": "xcbeautify", "fastlane": "fastlane"}
     if cfg["mode"] == "standalone":
         formulas["gh"] = "gh"
-    elif not cfg.get("collector_binary"):
+    elif not cfg.get("collector_binary") and not prebuilt("orchard"):
         formulas["go"] = "go"
     missing = [formula for command, formula in formulas.items() if not shutil.which(command)]
     if not missing:
@@ -259,8 +267,8 @@ def install(cfg, paths, noninteractive):
     else:
         placeholder = {"organization": "example", "name": cfg["name"], "runner_group": "example", "labels": ["apple-build"], "developer_dir": cfg["developer_dir"]}
         runner.preflight(placeholder, need_gh=False)
-        collector_binary = Path(cfg.get("collector_binary") or ROOT / ".build/orchard").expanduser().resolve()
-        if not cfg.get("collector_binary"):
+        collector_binary = Path(cfg.get("collector_binary") or prebuilt("orchard") or ROOT / ".build/orchard").expanduser().resolve()
+        if not cfg.get("collector_binary") and not prebuilt("orchard"):
             collector_binary.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(["/usr/bin/nice", "-n", "10", "go", "build", "-p", "2", "-trimpath", "-o", str(collector_binary), "./cmd/orchard"],
                            cwd=ROOT, env=dict(os.environ, GOMAXPROCS="2", CGO_ENABLED="0"), check=True)
@@ -271,10 +279,12 @@ def install(cfg, paths, noninteractive):
         save(paths["runner"], machine)
     runner.install(machine, enrollment=enrollment)
     if cfg["power_management"]:
-        build = MACOS / ".build"
-        build.mkdir(exist_ok=True)
-        binary = build / "apple-runner-power"
-        subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-O", str(MACOS / "ApplePower.swift"), "-o", str(binary)], check=True)
+        binary = prebuilt("runner-orchard-power")
+        if not binary:
+            build = MACOS / ".build"
+            build.mkdir(exist_ok=True)
+            binary = build / "apple-runner-power"
+            subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-O", str(MACOS / "ApplePower.swift"), "-o", str(binary)], check=True)
         command = ["sudo"] + (["-n"] if noninteractive else []) + ["/bin/bash", str(MACOS / "power-service.sh"), "install", str(binary), getpass.getuser()]
         subprocess.run(command, check=True)
     health.install(require_power=cfg["power_management"])
