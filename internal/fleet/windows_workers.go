@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 type WindowsEligibility struct {
@@ -65,7 +67,7 @@ func (g *GitHub) SetRoutingEligibility(ctx context.Context, org string, id int64
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", "runner-orchard")
+		req.Header.Set("User-Agent", version.UserAgent())
 		if eligible {
 			req.Header.Set("Content-Type", "application/json")
 		}
@@ -101,7 +103,7 @@ func (g *GitHub) RemoveWindowsWorker(ctx context.Context, org string, id int64) 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "runner-orchard")
+	req.Header.Set("User-Agent", version.UserAgent())
 	resp, err := g.Client.Do(req)
 	if err != nil {
 		return fmt.Errorf("runner removal request unavailable")

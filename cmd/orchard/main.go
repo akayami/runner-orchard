@@ -17,6 +17,7 @@ import (
 	"github.com/akayami/runner-orchard/internal/collector"
 	"github.com/akayami/runner-orchard/internal/console"
 	"github.com/akayami/runner-orchard/internal/fleet"
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 func main() {
@@ -26,9 +27,14 @@ func main() {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: orchard serve|collect|supervise -config FILE | orchard status|pause|resume")
+		return fmt.Errorf("usage: orchard serve|collect|supervise -config FILE | orchard status|pause|resume|version")
 	}
 	switch os.Args[1] {
+	case "version", "-version", "--version":
+		fmt.Println(version.String())
+		return nil
+	case "release":
+		return releaseCommand(os.Args[2:])
 	case "status", "pause", "resume":
 		return workerCommand(os.Args[1], os.Args[2:])
 	case "power-snapshot", "power-restore":
@@ -104,7 +110,7 @@ func run() error {
 		defer done()
 		_ = server.Shutdown(shutdown)
 	}()
-	log.Printf("Runner Orchard listening on %s; web /, read-only MCP /mcp; history is in memory", c.Listen)
+	log.Printf("Runner Orchard %s listening on %s; web /, read-only MCP /mcp; history is in memory", version.String(), c.Listen)
 	if err := server.ListenAndServe(); err != http.ErrServerClosed {
 		return err
 	}

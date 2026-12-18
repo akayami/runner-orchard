@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/akayami/runner-orchard/internal/fleet"
+	"github.com/akayami/runner-orchard/internal/version"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -163,7 +164,7 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 			http.Error(w, "one report required", 400)
 			return
 		}
-		if err := state.Ingest(report); err != nil {
+		if err := state.IngestVersion(report, version.FromUserAgent(r.Header.Get("User-Agent"))); err != nil {
 			http.Error(w, err.Error(), 400)
 			return
 		}

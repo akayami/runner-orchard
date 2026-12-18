@@ -17,3 +17,4 @@ macos/configs/local*.json
 machine-config.json
 config/local*.json
 *.test
+/bin/

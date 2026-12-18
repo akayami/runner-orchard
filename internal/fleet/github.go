@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 type GitHub struct {
@@ -41,7 +43,7 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "runner-orchard")
+	req.Header.Set("User-Agent", version.UserAgent())
 	if etag := g.etags[path]; etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}

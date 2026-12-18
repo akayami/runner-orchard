@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 type Group struct {
@@ -108,7 +110,7 @@ func (g *GitHub) ProvisionPlatform(ctx context.Context, org, group, name, os, ar
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "runner-orchard")
+	req.Header.Set("User-Agent", version.UserAgent())
 	response, err := g.Client.Do(req)
 	if err != nil {
 		return "", empty, fmt.Errorf("registration credential request unavailable")

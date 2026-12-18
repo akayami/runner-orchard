@@ -88,6 +88,23 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0], ["brew", "install", "xcodegen"])
 
+    def test_release_bundle_binaries_skip_go(self):
+        cfg = setup.normalize({"mode": "orchard", "console_url": "http://orchard.example.test", "name": "mac-worker",
+                               "developer_dir": RUNNER["developer_dir"], "install_tools": True})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(setup, "PREBUILT", Path(tmp)), \
+                patch.object(setup.shutil, "which", side_effect=lambda command: None if command == "go" else "/example/" + command), \
+                patch.object(setup.subprocess, "run") as run:
+            setup.tools(cfg, True)
+            self.assertEqual(run.call_args.args[0], ["brew", "install", "go"])
+            self.assertIsNone(setup.prebuilt("orchard"))
+            binary = Path(tmp) / "orchard"
+            binary.write_text("")
+            binary.chmod(0o755)
+            run.reset_mock()
+            setup.tools(cfg, True)
+            run.assert_not_called()
+            self.assertEqual(setup.prebuilt("orchard"), binary)
+
     def test_discovers_legacy_workers_without_modifying_registration(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)

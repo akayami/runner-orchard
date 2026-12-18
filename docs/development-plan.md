@@ -152,6 +152,11 @@ FileVault unlock is a separate requirement.
    validate scale-to-zero, pending pods and unmapped runner states.
 6. **Distribution:** generic Helm/Compose examples, versioned multiarch artifacts,
    checksums, upgrade/uninstall instructions and clean install on another host.
+   Versioned bundles with a locally signed SHA256SUMS and per-host version
+   reporting exist ([releases](releases.md)). Next: hosts pull and verify
+   their bundle on a timer, update user-level components only while idle,
+   health-check and roll back, with the console setting the target version
+   per ring. The root power helper stays a manual, flagged update.
 7. **Qualification:** overnight observation, lid closure, battery transitions,
    restart/login, loss of network and API errors. Compare metrics with host tools.
 
