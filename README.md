@@ -5,6 +5,8 @@ Put spare Macs to work as GitHub Actions runners for iOS and macOS projects.
 Runner Orchard provides runner setup and maintenance, local health checks, and
 experimental AC-only power management for Intel and Apple silicon Macs, plus a
 lightweight web console, outbound host collector and read-only MCP endpoint.
+Windows x64 workers ([windows/](windows/README.md)) and containerised Linux x64
+workers ([linux/](linux/README.md)) join the same console.
 See [console setup](docs/console.md) and the [development plan](docs/development-plan.md).
 
 ## Project status

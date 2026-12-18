@@ -1,0 +1,51 @@
+# Containerised GitHub Actions runners for a Linux x64 host, two job slots.
+# Each slot is a runner container plus its own Docker-in-Docker sidecar, the
+# same shape as an Actions Runner Controller pod. Registration happens once per
+# slot with register.sh; only that runner's own credential is kept on the host
+# (state/<slot>, mode 0700, owned by uid 1001). Settings come from .env.
+name: ${COMPOSE_PROJECT_NAME:-orchard-runners}
+
+x-dind: &dind
+  image: ${DIND_IMAGE:-docker:dind}
+  privileged: true
+  restart: unless-stopped
+  environment:
+    DOCKER_TLS_CERTDIR: ""
+  # The socket group must match the docker group of the runner user inside
+  # RUNNER_IMAGE (123 in the official actions-runner image).
+  command: ["dockerd", "--host=unix:///var/run/docker.sock", "--group=${DOCKER_GID:-123}"]
+  mem_limit: ${DIND_MEMORY:-4608m}
+  cpus: ${DIND_CPUS:-3.5}
+
+x-runner: &runner
+  image: ${RUNNER_IMAGE:-ghcr.io/actions/actions-runner:latest}
+  restart: unless-stopped
+  entrypoint: ["/bin/bash", "/opt/orchard/entrypoint.sh"]
+  environment:
+    DOCKER_HOST: unix:///var/run/docker.sock
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED: /opt/orchard/job-completed.sh
+  mem_limit: ${RUNNER_MEMORY:-1536m}
+  cpus: ${RUNNER_CPUS:-2}
+
+services:
+  dind-1:
+    <<: *dind
+    volumes: ["sock-1:/var/run", "dind-1:/var/lib/docker"]
+  runner-1:
+    <<: *runner
+    depends_on: [dind-1]
+    volumes: ["sock-1:/var/run", "./state/runner-1:/state", "./ci:/opt/orchard:ro"]
+
+  dind-2:
+    <<: *dind
+    volumes: ["sock-2:/var/run", "dind-2:/var/lib/docker"]
+  runner-2:
+    <<: *runner
+    depends_on: [dind-2]
+    volumes: ["sock-2:/var/run", "./state/runner-2:/state", "./ci:/opt/orchard:ro"]
+
+volumes:
+  sock-1: {}
+  dind-1: {}
+  sock-2: {}
+  dind-2: {}

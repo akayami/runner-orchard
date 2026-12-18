@@ -1,9 +1,44 @@
-# Linux x64 workers (collector only)
+# Linux x64 workers
 
-Linux hosts can join the console as monitored workers. Orchard does not install
-or control the runners on them: bring your own GitHub Actions runners (for
-example containerised runners with a Docker-in-Docker sidecar) and run only the
-Orchard collector on the host, so the console can show host load and admission.
+Linux hosts join the console as monitored workers: containerised GitHub Actions
+runners (this directory's kit, or your own) plus the Orchard collector on the
+host, so the console can show host load and admission.
+
+## Runner kit
+
+`compose.yaml` runs two job slots. Each slot is a runner container with its own
+Docker-in-Docker sidecar, the same shape as an Actions Runner Controller pod, so
+jobs written for controller-managed runners behave the same here. Use the same
+runner image as those pods (`RUNNER_IMAGE`) and give these runners the same
+label set if both pools should serve the same jobs.
+
+1. Install Docker and the compose plugin; enable the docker service.
+2. Copy this directory to e.g. `/opt/orchard-runners`, owned by root, and copy
+   `.env.example` to `.env`.
+3. Register each slot once (token on stdin; nothing but the slot's own runner
+   credential is stored, in `state/<slot>` with mode 0700 and uid 1001):
+
+   ```bash
+   gh api -X POST orgs/example-org/actions/runners/registration-token --jq .token |
+     ssh builder 'cd /opt/orchard-runners && sudo ./register.sh runner-1 builder-1 linux-x64,orchard-managed'
+   ```
+
+4. `sudo docker compose up -d`. The containers restart with the host.
+
+After every job `ci/job-completed.sh` removes the job's containers, volumes and
+networks inside that slot's dind and drops workspaces untouched for a day. Image
+and build caches are kept but pruned (7 days and 3 days). Registrations are
+persistent rather than ephemeral, which is what keeps organisation credentials
+off the host; jobs from all repositories allowed in the runner group share the
+slot, as with any persistent self-hosted runner.
+
+Each slot's resources are capped in `.env` (dind holds the job's containers).
+On a laptop, also install `logind-always-on.conf` so lid closure or idleness
+never suspends the host mid-job.
+
+To update the runner image: `sudo docker compose pull && sudo docker compose up -d`
+(do it while idle; a recreated slot drops a running job). To remove a slot,
+stop it and delete the runner in GitHub, then delete `state/<slot>`.
 
 ## What the collector reports on Linux
 
@@ -28,44 +63,26 @@ A Linux runner labelled `orchard-managed` shows:
 Linux workers have no Orchard pause/drain channel. To stop new jobs, stop or
 deregister the runners themselves.
 
-## Example collector service
+## Collector service
 
-Build `orchard` for `linux/amd64`, install it as `/usr/local/bin/orchard`, and
-write `/etc/runner-orchard/collector.json` (synthetic values):
+Build `orchard` for `linux/amd64` (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go
+build -trimpath -o orchard ./cmd/orchard`), install it as
+`/usr/local/bin/orchard`, and write `/etc/runner-orchard/collector.json`
+(synthetic values):
 
 ```json
 {
   "endpoint": "https://orchard.example.internal/api/telemetry",
   "name": "linux-builder-1",
   "id_file": "/var/lib/runner-orchard/collector.id",
-  "runner_dirs": ["/srv/runners/state/runner-1", "/srv/runners/state/runner-2"]
+  "runner_dirs": ["/opt/orchard-runners/state/runner-1", "/opt/orchard-runners/state/runner-2"]
 }
 ```
 
-```ini
-# /etc/systemd/system/runner-orchard-collector.service
-[Unit]
-Description=Runner Orchard host collector
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/orchard collect -config /etc/runner-orchard/collector.json
-StateDirectory=runner-orchard
-User=runner-orchard
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
-
-The service user only needs read access to the runner directories' `.runner`
-files. Measured cost is the same as the macOS collector: one small HTTP POST
+Install `runner-orchard-collector.service` (it runs as a locked `ci-runner`
+account with uid 1001, which owns the slot state directories; the file shows
+how to create it) and `systemctl enable --now runner-orchard-collector`. The
+collector only reads the `.runner` files, never the credentials. Measured cost is the same as the macOS collector: one small HTTP POST
 every 15 s and no process scans. If the console is unreachable the collector
 backs off exponentially (up to 4 minutes between attempts) and resumes the
 15 s cadence once a report is accepted; nothing is queued on disk.

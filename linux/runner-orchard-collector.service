@@ -1,0 +1,23 @@
+# Install as /etc/systemd/system/runner-orchard-collector.service.
+# uid 1001 owns the slot state directories; create a matching locked account:
+#   useradd --system --uid 1001 --user-group --no-create-home \
+#     --home-dir /nonexistent --shell /usr/bin/nologin ci-runner
+[Unit]
+Description=Runner Orchard host collector
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/orchard collect -config /etc/runner-orchard/collector.json
+User=ci-runner
+Group=ci-runner
+StateDirectory=runner-orchard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
