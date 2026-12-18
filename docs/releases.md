@@ -26,19 +26,33 @@ Older consoles reject unknown telemetry fields, which is why the version is a
 header and not part of the report: new collectors work with old consoles and
 the other way round, so hosts and the console can be upgraded in any order.
 
-## Signing key (one-time)
+## Signing key
 
-The key stays on a maintainer machine and is never stored on GitHub, so a
-compromised workflow or token cannot produce a release that hosts would trust.
+The private key lives only in GCP Secret Manager: secret
+`runner-orchard-release-signing-key` in project `akayami-me`. That project is
+readable by the maintainer account alone; no cluster, CI or service account has
+access, so a compromised workflow, token or workload cannot produce a release
+hosts would trust. The project has a deletion lien and the secret destroys
+versions only after 30 days.
+
+`internal/release/signing.pub` holds the matching public key, the trust root
+updaters embed. To check the stored key still matches it:
 
 ```bash
-mkdir -p ~/.config/runner-orchard && chmod 700 ~/.config/runner-orchard
-go run ./cmd/orchard release keygen -out ~/.config/runner-orchard/release-signing.key
+gcloud secrets versions access latest --project akayami-me --secret runner-orchard-release-signing-key |
+  go run ./cmd/orchard release pubkey -key -
 ```
 
-Commit the printed public key to `internal/release/signing.pub` (that file is
-the trust root updaters will embed). Back up the private key somewhere offline;
-losing it means shipping a new public key to every host by hand.
+To rotate, generate the replacement straight into the secret so it never
+touches disk, then commit the public key it prints on stderr:
+
+```bash
+go run ./cmd/orchard release keygen -out - |
+  gcloud secrets versions add runner-orchard-release-signing-key --project akayami-me --data-file=-
+```
+
+Hosts trust only keys in `signing.pub`, so ship a release that trusts the new
+key, signed with the old one, before signing with the new key.
 
 ## Cutting a release
 
@@ -47,8 +61,9 @@ losing it means shipping a new public key to every host by hand.
    `v0.2.0-rc.1` for a pre-release). It tests the commit, packages every bundle
    on an `apple-build` Mac and uploads them to an unsigned **draft** release.
    Only the final job holds a write token, and it runs no repository build code.
-3. Locally, from a checkout: `scripts/publish-release.sh v0.2.0`.
-   It downloads the draft, re-hashes every asset against `SHA256SUMS`, signs it,
+3. Locally, from a checkout, logged into gcloud: `scripts/publish-release.sh v0.2.0`.
+   It downloads the draft, re-hashes every asset against `SHA256SUMS`, signs it
+   with the key piped from Secret Manager,
    verifies the signature against `internal/release/signing.pub`, uploads
    `SHA256SUMS.sig` and publishes the release.
 

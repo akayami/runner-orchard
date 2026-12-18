@@ -1,6 +1,7 @@
 package release
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -45,6 +46,24 @@ func TestSignVerify(t *testing.T) {
 	}
 	if _, err := Sign(keyPath, data); err == nil {
 		t.Fatal("signed with a world-readable key")
+	}
+}
+
+func TestWriteNewKeyRoundTrip(t *testing.T) {
+	var buf bytes.Buffer
+	pub, err := WriteNewKey(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := parseKey(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if PublicKey(key) != pub {
+		t.Fatal("public key does not match the written private key")
+	}
+	if _, err := parseKey([]byte("not a key")); err == nil {
+		t.Fatal("garbage parsed as a key")
 	}
 }
 

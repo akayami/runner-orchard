@@ -26,39 +26,61 @@ import (
 
 const keyPrefix = "runner-orchard-ed25519-private:"
 
-// GenerateKey writes a new private key to path (mode 0600, never overwriting)
-// and returns the base64 public key to embed in updaters.
-func GenerateKey(path string) (string, error) {
+// WriteNewKey writes a new private key to w and returns the base64 public key
+// to embed in updaters. Pipe it straight into a secret store so the private
+// key never touches disk.
+func WriteNewKey(w io.Writer) (string, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
-	if _, err := fmt.Fprintln(f, keyPrefix+base64.StdEncoding.EncodeToString(priv.Seed())); err != nil {
-		f.Close()
-		return "", err
-	}
-	if err := f.Close(); err != nil {
+	if _, err := fmt.Fprintln(w, keyPrefix+base64.StdEncoding.EncodeToString(priv.Seed())); err != nil {
 		return "", err
 	}
 	return base64.StdEncoding.EncodeToString(pub), nil
 }
 
-func readKey(path string) (ed25519.PrivateKey, error) {
-	info, err := os.Stat(path)
+// GenerateKey writes a new private key to path (mode 0600, never overwriting)
+// and returns the base64 public key.
+func GenerateKey(path string) (string, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s must not be readable by group or others", path)
+	pub, err := WriteNewKey(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
 	}
-	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
+	return pub, nil
+}
+
+// ReadKey loads a private key from path, or from stdin when path is "-".
+func ReadKey(path string) (ed25519.PrivateKey, error) {
+	var data []byte
+	if path == "-" {
+		var err error
+		if data, err = io.ReadAll(io.LimitReader(os.Stdin, 4096)); err != nil {
+			return nil, err
+		}
+	} else {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("%s must not be readable by group or others", path)
+		}
+		if data, err = os.ReadFile(path); err != nil {
+			return nil, err
+		}
+	}
+	return parseKey(data)
+}
+
+func parseKey(data []byte) (ed25519.PrivateKey, error) {
 	text := strings.TrimSpace(string(data))
 	if !strings.HasPrefix(text, keyPrefix) {
 		return nil, errors.New("not a Runner Orchard signing key")
@@ -79,9 +101,14 @@ func ParsePublicKey(s string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(key), nil
 }
 
+// PublicKey returns the base64 public key matching a private key.
+func PublicKey(key ed25519.PrivateKey) string {
+	return base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))
+}
+
 // Sign returns the base64 signature line for data.
 func Sign(keyPath string, data []byte) ([]byte, error) {
-	key, err := readKey(keyPath)
+	key, err := ReadKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
