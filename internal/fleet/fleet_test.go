@@ -148,3 +148,35 @@ func TestPoolAvailability(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLinuxWorkerAvailability(t *testing.T) {
+	now := time.Now()
+	ac := true
+	r := Runner{OS: "Linux", Status: "online", Labels: []string{"orchard-managed", "self-hosted", "Linux"}}
+	h := Host{Report: Report{Power: &Power{AC: &ac}}, Received: now}
+	source := Source{Updated: &now}
+	for _, tc := range []struct {
+		plugged, busy bool
+		status, want  string
+	}{
+		{true, false, "online", "ready"},
+		{true, true, "online", "busy"},
+		{true, false, "offline", "offline"},
+		{false, false, "online", "battery"},
+		{false, true, "online", "finishing-on-battery"},
+	} {
+		ac, r.Busy, r.Status = tc.plugged, tc.busy, tc.status
+		if got := availability(r, h, source, now); got != tc.want {
+			t.Fatalf("%+v: got %s want %s", tc, got, tc.want)
+		}
+	}
+	// Without host telemetry the state stays unknown, as for other platforms.
+	if got := availability(r, Host{}, source, now); got != "unknown" {
+		t.Fatal(got)
+	}
+	// Other unlabelled platforms keep waiting for explicit admission.
+	r.OS, r.Status, r.Busy, ac = "macOS", "online", false, true
+	if got := availability(r, h, source, now); got != "waiting" {
+		t.Fatal(got)
+	}
+}
