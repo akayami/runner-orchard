@@ -132,6 +132,9 @@ func power(ctx context.Context, path string) *fleet.Power {
 	if runtime.GOOS == "windows" {
 		return &fleet.Power{AC: worker.ACPower()}
 	}
+	if runtime.GOOS == "linux" {
+		return linuxPower("/sys/class/power_supply", "/proc/acpi/button/lid")
+	}
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
@@ -165,6 +168,58 @@ func power(ctx context.Context, path string) *fleet.Power {
 		p.LidClosed = &v
 	}
 	return p
+}
+
+// linuxPower reads AC state from the kernel's power-supply class. A Mains or
+// USB supply reporting online=1 means external power. A host with no battery
+// at all (desktop, server) is on mains by definition. A battery with no
+// readable external supply is reported as unknown rather than guessed. Lid
+// state comes from ACPI when the platform exposes it.
+func linuxPower(supplies, lids string) *fleet.Power {
+	p := &fleet.Power{}
+	entries, _ := os.ReadDir(supplies)
+	external, online, battery := false, false, false
+	for _, e := range entries {
+		dir := filepath.Join(supplies, e.Name())
+		kind := readTrimmed(filepath.Join(dir, "type"))
+		switch kind {
+		case "Mains", "USB":
+			if state := readTrimmed(filepath.Join(dir, "online")); state != "" {
+				external = true
+				online = online || state == "1"
+			}
+		case "Battery":
+			battery = true
+		}
+	}
+	switch {
+	case external:
+		p.AC = &online
+	case !battery:
+		v := true
+		p.AC = &v
+	}
+	lidEntries, _ := os.ReadDir(lids)
+	for _, e := range lidEntries {
+		state := readTrimmed(filepath.Join(lids, e.Name(), "state"))
+		if strings.HasSuffix(state, "closed") {
+			v := true
+			p.LidClosed = &v
+			break
+		} else if strings.HasSuffix(state, "open") {
+			v := false
+			p.LidClosed = &v
+		}
+	}
+	return p
+}
+
+func readTrimmed(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) > 256 {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 func diskPath(runnerDirs []string) string {

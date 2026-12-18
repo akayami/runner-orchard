@@ -239,6 +239,11 @@ func availability(r Runner, host Host, source Source, now time.Time) string {
 	if (has("apple-build") || has("windows-build")) && (host.Worker == nil || host.Worker.Eligible) {
 		return "ready"
 	}
+	// Linux workers have no Orchard admission control of their own: plugged
+	// in, online and idle means they can take the next job.
+	if strings.EqualFold(r.OS, "linux") && host.Worker == nil {
+		return "ready"
+	}
 	return "waiting"
 }
 
