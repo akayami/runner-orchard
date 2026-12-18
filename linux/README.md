@@ -67,4 +67,5 @@ WantedBy=multi-user.target
 The service user only needs read access to the runner directories' `.runner`
 files. Measured cost is the same as the macOS collector: one small HTTP POST
 every 15 s and no process scans. If the console is unreachable the collector
-keeps sampling and retries on the next tick; nothing is queued on disk.
+backs off exponentially (up to 4 minutes between attempts) and resumes the
+15 s cadence once a report is accepted; nothing is queued on disk.
