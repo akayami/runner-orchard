@@ -2,7 +2,7 @@
 
 Put spare Macs to work as GitHub Actions runners for iOS and macOS projects.
 
-Runner Orchard provides runner setup and maintenance, local health checks, and
+Runner Orchard provides runner setup and maintenance, local status reporting, and
 experimental AC-only power management for Intel and Apple silicon Macs, plus a
 lightweight web console, outbound host collector and read-only MCP endpoint.
 Windows x64 workers ([windows/](windows/README.md)) and containerised Linux x64
@@ -78,11 +78,20 @@ dependencies; native ARM64 execution requires Apple silicon.
 
 ## Operation
 
-From `macos/`, with your local config:
+Day-to-day control uses the agent's CLI, which talks to the local agent over a
+private socket and needs no GitHub login:
 
 ```bash
-python3 runner.py status --config configs/local.json
-python3 health.py
+~/.local/share/runner-orchard/agent/orchard status
+~/.local/share/runner-orchard/agent/orchard pause -hours 2
+~/.local/share/runner-orchard/agent/orchard resume
+```
+
+`pause` defaults to 4 hours; a new pause replaces the old deadline.
+
+For standalone mode and maintenance, from `macos/`, with your local config:
+
+```bash
 python3 runner.py drain --config configs/local.json
 python3 runner.py cleanup --config configs/local.json --days 7
 python3 runner.py resume --config configs/local.json

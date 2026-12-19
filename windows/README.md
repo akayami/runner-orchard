@@ -19,10 +19,13 @@ runner identity backup and a distinct entry for a 32-byte random lifecycle
 credential. Deliver the latter as 64 hex characters in a restricted file.
 The console config gets only the SHA-256 digest of the decoded bytes.
 
-From the Orchard checkout, build `orchard.exe` with
-`go build -trimpath -o orchard.exe ./cmd/orchard`. Use elevated Windows
-PowerShell for enrollment and activation. Run the configure action first if
-you want to preview the location and service names.
+Download `runner-orchard-<version>-windows-amd64.zip` from the GitHub release
+and check it as described in "To check a published release by hand" in
+`docs/releases.md`. Extract it and use its `orchard.exe` and
+`windows\install.ps1`. To build `orchard.exe` from a source checkout instead,
+run `go build -trimpath -o orchard.exe ./cmd/orchard` (development only).
+Use elevated Windows PowerShell for enrollment and activation. Run the configure action first
+if you want to preview the location and service names.
 
 ```powershell
 .\windows\install.ps1 -Action Enroll -ConsoleUrl https://orchard.akayami.home -VaultProject YOUR_PROJECT -RunnerBackupSecret runner-orchard-windows-LAPTOP-backup -InstallTools

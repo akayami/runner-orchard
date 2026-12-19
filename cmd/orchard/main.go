@@ -37,6 +37,8 @@ func run() error {
 		return releaseCommand(os.Args[2:])
 	case "update":
 		return updateCommand(os.Args[2:])
+	case "gate":
+		return gateCommand(os.Args[2:])
 	case "status", "pause", "resume":
 		return workerCommand(os.Args[1], os.Args[2:])
 	case "power-snapshot", "power-restore":

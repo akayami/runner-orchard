@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,6 +21,7 @@ type RemoteControl struct {
 	endpoint string
 	token    string
 	client   *http.Client
+	runnerID int64
 }
 
 func NewRemoteControl(endpoint, token string) (*RemoteControl, error) {
@@ -29,6 +32,9 @@ func NewRemoteControl(endpoint, token string) (*RemoteControl, error) {
 		return nil, fmt.Errorf("HTTPS worker lifecycle endpoint and worker credential required")
 	}
 	id, ok := strings.CutPrefix(u.Path, "/api/windows-workers/")
+	if !ok {
+		id, ok = strings.CutPrefix(u.Path, "/api/mac-workers/")
+	}
 	if !ok || id == "" || strings.Contains(id, "/") {
 		return nil, fmt.Errorf("invalid worker lifecycle endpoint")
 	}
@@ -38,6 +44,20 @@ func NewRemoteControl(endpoint, token string) (*RemoteControl, error) {
 	}
 	return &RemoteControl{endpoint: endpoint, token: token, client: client}, nil
 }
+
+// TrustCA limits HTTPS verification to the given PEM certificates, for a
+// console behind a private CA that the system trust store does not include.
+func (c *RemoteControl) TrustCA(pem []byte) error {
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return fmt.Errorf("no certificates in the console CA file")
+	}
+	c.client.Transport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	return nil
+}
+
+// ExpectRunner makes every response confirm the bound runner registration.
+func (c *RemoteControl) ExpectRunner(id int64) { c.runnerID = id }
 
 func (c *RemoteControl) SetEligible(ctx context.Context, eligible bool) (fleet.WindowsEligibility, error) {
 	var status fleet.WindowsEligibility
@@ -56,7 +76,8 @@ func (c *RemoteControl) SetEligible(ctx context.Context, eligible bool) (fleet.W
 	if resp.StatusCode != http.StatusOK {
 		return status, fmt.Errorf("worker lifecycle endpoint returned HTTP %d", resp.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&status); err != nil || status.Eligible != eligible {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024)).Decode(&status); err != nil || status.Eligible != eligible ||
+		(c.runnerID != 0 && status.RunnerID != c.runnerID) {
 		return fleet.WindowsEligibility{}, fmt.Errorf("unexpected worker lifecycle response")
 	}
 	return status, nil

@@ -158,5 +158,5 @@ fails before installation. Manage host-wide power separately and use only one
 supervisor for the Mac. Existing power services remain untouched.
 
 To replace an old worker instead, drain and migrate it explicitly. Collector-only
-attachment to an existing worker continues to use macos/collector_service.py;
+attachment to an existing worker continues to use macos/agent_service.py;
 configure its runner_dirs to report additional custom workers on the same host.

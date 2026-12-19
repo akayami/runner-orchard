@@ -17,7 +17,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import health
 import runner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -287,13 +286,12 @@ def install(cfg, paths, noninteractive):
             subprocess.run(["xcrun", "swiftc", "-swift-version", "5", "-O", str(MACOS / "ApplePower.swift"), "-o", str(binary)], check=True)
         command = ["sudo"] + (["-n"] if noninteractive else []) + ["/bin/bash", str(MACOS / "power-service.sh"), "install", str(binary), getpass.getuser()]
         subprocess.run(command, check=True)
-    health.install(require_power=cfg["power_management"])
     if cfg["mode"] == "orchard":
         collector = {"endpoint": cfg["console_url"] + "/api/telemetry", "name": machine["name"],
                      "id_file": "~/.local/share/runner-orchard/collector.id", "runner_dirs": [str(runner.BASE)],
                      "power_status": "/Library/Application Support/RunnerOrchard/status.json" if cfg["power_management"] else ""}
         save(paths["collector"], collector)
-        subprocess.run([os.sys.executable, str(MACOS / "collector_service.py"), "install", "--binary", str(collector_binary), "--config", str(paths["collector"])], check=True)
+        subprocess.run([os.sys.executable, str(MACOS / "agent_service.py"), "install", "--binary", str(collector_binary), "--config", str(paths["collector"])], check=True)
     print("Runner installed. GitHub assigns jobs directly; console availability is not required for builds.")
 
 

@@ -160,11 +160,10 @@ class SetupTests(unittest.TestCase):
             registration = worker / ".runner"
             registration.write_text("original registration")
             cfg = setup.normalize({"mode": "standalone", "runner": RUNNER, "allow_existing_workers": True})
-            with patch.object(setup.platform, "system", return_value="Darwin"), patch.object(setup.platform, "machine", return_value="arm64"), patch.object(setup.os, "getuid", return_value=501), patch.object(setup, "existing_workers", return_value=[worker]), patch.object(setup, "tools"), patch.object(setup.subprocess, "run") as command, patch.object(setup.runner, "install") as install, patch.object(setup.health, "install") as health:
+            with patch.object(setup.platform, "system", return_value="Darwin"), patch.object(setup.platform, "machine", return_value="arm64"), patch.object(setup.os, "getuid", return_value=501), patch.object(setup, "existing_workers", return_value=[worker]), patch.object(setup, "tools"), patch.object(setup.subprocess, "run") as command, patch.object(setup.runner, "install") as install:
                 command.return_value.returncode = 0
                 setup.install(cfg, {}, noninteractive=True)
             install.assert_called_once_with(RUNNER, enrollment=None)
-            health.assert_called_once_with(require_power=False)
             self.assertEqual(registration.read_text(), "original registration")
             self.assertEqual(command.call_args_list[0].args[0], ["gh", "auth", "status", "--hostname", "github.com"])
             self.assertEqual(command.call_count, 1)
