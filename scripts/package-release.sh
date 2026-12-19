@@ -1,12 +1,16 @@
 #!/bin/bash
 # Build every Runner Orchard release bundle plus SHA256SUMS.
-#   scripts/package-release.sh VERSION OUTDIR
-# Runs on macOS (the power helper needs Swift); Go cross-compiles the rest.
+#   scripts/package-release.sh VERSION OUTDIR WINDOWS_TRAY_EXE
+# Runs on macOS (the power helper needs Swift); the native Windows tray is
+# built from the same commit on a Windows-hosted runner.
 # Bundle contents come from `git archive HEAD`, so local configuration,
 # credentials and ignored files can never leak into a release.
 set -euo pipefail
-version=${1:?usage: package-release.sh VERSION OUTDIR}
-out=${2:?usage: package-release.sh VERSION OUTDIR}
+version=${1:?usage: package-release.sh VERSION OUTDIR WINDOWS_TRAY_EXE}
+out=${2:?usage: package-release.sh VERSION OUTDIR WINDOWS_TRAY_EXE}
+windows_tray=${3:?usage: package-release.sh VERSION OUTDIR WINDOWS_TRAY_EXE}
+[[ -f $windows_tray ]] || { echo "Windows tray binary is missing" >&2; exit 1; }
+windows_tray=$(cd "$(dirname "$windows_tray")" && pwd)/$(basename "$windows_tray")
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "version must look like v1.2.3 or v1.2.3-rc.1" >&2; exit 1; }
 [[ $(uname -s) == Darwin ]] || { echo "packaging needs macOS to build the power helper" >&2; exit 1; }
 root=$(git rev-parse --show-toplevel)
@@ -32,6 +36,9 @@ bundle() { # os arch archive-format extra-paths...
   local exe=orchard
   [[ $os == windows ]] && exe=orchard.exe
   GOOS=$os GOARCH=$arch go build -trimpath -ldflags "$ldflags" -o "$dir/bin/$exe" ./cmd/orchard
+  if [[ $os == windows ]]; then
+    cp "$windows_tray" "$dir/bin/orchard-tray.exe"
+  fi
   if [[ $os == darwin ]]; then
     local target=arm64-apple-macos12
     [[ $arch == amd64 ]] && target=x86_64-apple-macos12

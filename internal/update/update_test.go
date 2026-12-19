@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,9 @@ func bundle(t *testing.T, tag, script string) []byte {
 }
 
 func newFixture(t *testing.T, key ed25519.PrivateKey) *fixture {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix updater fixture requires POSIX shell executables and symlinks")
+	}
 	f := &fixture{t: t, dir: t.TempDir(), files: map[string][]byte{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/repos/o/r/releases" {

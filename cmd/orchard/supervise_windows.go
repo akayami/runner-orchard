@@ -66,7 +66,17 @@ func supervise(dec *json.Decoder) error {
 	if config.PowerPlanFile != "" && !filepath.IsAbs(config.PowerPlanFile) {
 		return fmt.Errorf("power plan snapshot path must be absolute")
 	}
-	return worker.RunService(config.ServiceConfig, func(ctx context.Context, status func() worker.Status) {
+	// The Service Control Manager does not retain the process's stderr. Keep
+	// telemetry failure and recovery events in the service's protected folder.
+	logPath := filepath.Join(filepath.Dir(config.PauseFile), "supervisor.log")
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 1<<20 {
+		_ = os.Rename(logPath, logPath+".previous")
+	}
+	if file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600); err == nil {
+		defer file.Close()
+		log.SetOutput(file)
+	}
+	err := worker.RunService(config.ServiceConfig, func(ctx context.Context, status func() worker.Status) {
 		if config.Collector.Endpoint != "" {
 			config.Collector.WorkerStatus = status
 			if err := collector.Run(ctx, config.Collector); err != nil {
@@ -74,4 +84,8 @@ func supervise(dec *json.Decoder) error {
 			}
 		}
 	})
+	if err != nil {
+		log.Printf("Windows supervisor exited: %v", err)
+	}
+	return err
 }

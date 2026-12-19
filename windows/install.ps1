@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('Configure','Enroll','Activate','Status','Pause','Resume','Uninstall')]
+    [ValidateSet('Configure','Enroll','Activate','Status','Pause','Resume','EnableUpdates','DisableUpdates','Uninstall')]
     [string]$Action = 'Enroll',
     [uri]$ConsoleUrl,
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')]
@@ -12,11 +12,14 @@ param(
     [switch]$InstallTray,
     [switch]$InstallTools,
     [switch]$ManageACPower,
+    [switch]$NoUpdate,
+    [switch]$Prerelease,
     [double]$Hours = 4
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'update-task.ps1')
 $root = Join-Path $env:ProgramData 'RunnerOrchard'
 $runner = Join-Path $root 'runner'
 $private = Join-Path $root 'private'
@@ -26,6 +29,7 @@ $configurationPath = Join-Path $private 'supervisor.json'
 $runnerService = 'actions.runner.Orchard.Windows'
 $supervisorService = 'RunnerOrchardSupervisor'
 $backupMarker = Join-Path $private 'backup-complete.json'
+$updateTask = 'RunnerOrchardUpdate'
 
 if ($Action -in 'Status','Pause','Resume') {
     if ($Action -eq 'Pause') {
@@ -36,11 +40,13 @@ if ($Action -in 'Status','Pause','Resume') {
     exit $LASTEXITCODE
 }
 
-if (!$ConsoleUrl -or !$ConsoleUrl.IsAbsoluteUri -or $ConsoleUrl.Scheme -ne 'https' -or
-    $ConsoleUrl.UserInfo -or $ConsoleUrl.Query -or $ConsoleUrl.Fragment -or $ConsoleUrl.AbsolutePath -ne '/') {
-    throw 'Provide the trusted HTTPS console origin, with no path or credentials.'
+if ($Action -notin 'EnableUpdates','DisableUpdates') {
+    if (!$ConsoleUrl -or !$ConsoleUrl.IsAbsoluteUri -or $ConsoleUrl.Scheme -ne 'https' -or
+        $ConsoleUrl.UserInfo -or $ConsoleUrl.Query -or $ConsoleUrl.Fragment -or $ConsoleUrl.AbsolutePath -ne '/') {
+        throw 'Provide the trusted HTTPS console origin, with no path or credentials.'
+    }
+    $origin = $ConsoleUrl.GetLeftPart([UriPartial]::Authority)
 }
-$origin = $ConsoleUrl.GetLeftPart([UriPartial]::Authority)
 if ($Action -eq 'Configure') {
     @{console_url=$origin; name=$Name; root=$root; runner_service=$runnerService; supervisor_service=$supervisorService} |
         ConvertTo-Json
@@ -129,6 +135,99 @@ function Grant-Folder($path, $account, $rights) {
 
 function Write-Json($path, $value) {
     [IO.File]::WriteAllText($path, ($value | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
+}
+
+function Assert-RunnerAutoUpdate {
+    $metadata = Get-Content -LiteralPath (Join-Path $runner '.runner') -Raw | ConvertFrom-Json
+    if ($metadata.PSObject.Properties['disableUpdate'] -and $metadata.disableUpdate) {
+        throw 'GitHub runner auto-update was disabled during registration. Restore the normal GitHub runner update policy before enabling unattended updates.'
+    }
+}
+
+function Disable-OrchardUpdateTask {
+    $task = Get-ScheduledTask -TaskName $updateTask -ErrorAction SilentlyContinue
+    if (!$task) {
+        if (Test-Path -LiteralPath (Join-Path $root 'update-pending.json')) { throw 'Recover the interrupted update before removing the installation.' }
+        return
+    }
+    if ($task.State -eq 'Running') { throw 'The update task is running. Wait for it to finish.' }
+    Disable-ScheduledTask -TaskName $updateTask | Out-Null
+    # Do not interrupt a service drain or an in-progress binary transaction.
+    $lock = $null
+    try {
+        $lock = [IO.File]::Open((Join-Path $root 'update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        if (Test-Path -LiteralPath (Join-Path $root 'update-pending.json')) {
+            Enable-ScheduledTask -TaskName $updateTask | Out-Null
+            throw 'An interrupted update must be recovered before disabling the task.'
+        }
+        Unregister-ScheduledTask -TaskName $updateTask -Confirm:$false
+    } catch {
+        Enable-ScheduledTask -TaskName $updateTask | Out-Null
+        throw
+    } finally { if ($lock) { $lock.Dispose() } }
+}
+
+function Install-OrchardUpdateTask($source) {
+    if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Provide orchard.exe from a verified Windows release bundle.' }
+    $releaseVersion = & $source version
+    if ($LASTEXITCODE -ne 0 -or $releaseVersion -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+        throw 'Automatic updates require a verified release build.'
+    }
+    Assert-RunnerAutoUpdate
+    $versions = Join-Path $root 'versions'
+    if (!(Test-Path -LiteralPath $versions)) {
+        New-Item -ItemType Directory -Path $versions | Out-Null
+        $createdAcl = Get-Acl -LiteralPath $versions
+        $createdAcl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+        Set-Acl -LiteralPath $versions -AclObject $createdAcl
+    }
+    Assert-RegularPath $versions
+    $versionAcl = Get-Acl -LiteralPath $versions
+    if ($versionAcl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18','S-1-5-32-544') {
+        throw 'The version directory must be owned by Administrators or SYSTEM.'
+    }
+    $writes = [Security.AccessControl.FileSystemRights]::WriteData -bor [Security.AccessControl.FileSystemRights]::AppendData -bor
+        [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [Security.AccessControl.FileSystemRights]::TakeOwnership -bor [Security.AccessControl.FileSystemRights]::Delete
+    foreach ($rule in $versionAcl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and ($rule.FileSystemRights -band $writes) -and
+            $rule.IdentityReference.Value -notin 'S-1-5-18','S-1-5-32-544') {
+            throw 'The version directory grants write access outside Administrators and SYSTEM.'
+        }
+    }
+    # Versioned tray binaries need read/execute access from signed-in users.
+    # The directory itself and every update artifact remain admin/SYSTEM writable.
+    Grant-Folder $versions ([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545')) 'ReadAndExecute'
+    Disable-OrchardUpdateTask
+    $updater = Join-Path $root 'updater.exe'
+    if (Test-Path -LiteralPath $updater) { Assert-RegularPath $updater }
+    Copy-Item -LiteralPath $source -Destination $updater -Force
+    $arguments = 'update'
+    if ($Prerelease -or $releaseVersion.Contains('-')) { $arguments += ' -prerelease' }
+    Register-OrchardUpdateTask -Name $updateTask -Executable $updater -Arguments $arguments -WorkingDirectory $root
+    Write-Host 'Signed Orchard updates will run as SYSTEM at startup and hourly.'
+}
+
+function Install-NativeTray($source) {
+    $tray = Join-Path $root 'orchard-tray.exe'
+    $packagedTray = Join-Path (Split-Path -Parent $source) 'orchard-tray.exe'
+    if (Test-Path -LiteralPath $packagedTray -PathType Leaf) {
+        $releaseVersion = & $source version
+        if ($LASTEXITCODE -ne 0) { throw 'Could not determine Orchard build version.' }
+        $check = Start-Process -FilePath $packagedTray -ArgumentList @('--check-version', $releaseVersion) -WindowStyle Hidden -Wait -PassThru
+        if ($check.ExitCode -ne 0) { throw 'Tray version does not match the Orchard supervisor.' }
+        Copy-Item -LiteralPath $packagedTray -Destination $tray
+    } else {
+        $buildVersion = & $source version
+        if ($LASTEXITCODE -ne 0) { throw 'Could not determine Orchard build version.' }
+        if ($buildVersion -match '^v[0-9]+\.') { throw 'The signed Windows bundle is missing its native tray executable.' }
+        & (Join-Path $PSScriptRoot 'build-tray.ps1') -Version $buildVersion -Output $tray
+    }
+    $trayAcl = Get-Acl -LiteralPath $tray
+    $trayAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+        [Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'), 'ReadAndExecute', 'Allow'))
+    Set-Acl -LiteralPath $tray -AclObject $trayAcl
+    Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name RunnerOrchard -Value ('"{0}"' -f $tray)
 }
 
 function Register-Runner {
@@ -247,6 +346,19 @@ function Install-Prerequisites {
 
 try {
     $installed = Get-Service -Name $supervisorService -ErrorAction SilentlyContinue
+    if ($Action -in 'EnableUpdates','DisableUpdates') {
+        if (!$installed -or !(Test-Path -LiteralPath $configurationPath)) { throw 'Install the Windows supervisor first.' }
+        Initialize-Directory
+        if ($Action -eq 'DisableUpdates') { Disable-OrchardUpdateTask; return }
+        $installedVersion = & $binary version
+        if ($LASTEXITCODE -ne 0 -or $installedVersion -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+            throw 'Install a verified release before enabling automatic updates for a development build.'
+        }
+        if (!$OrchardExe) { $OrchardExe = Join-Path $PSScriptRoot '..\bin\orchard.exe' }
+        Install-OrchardUpdateTask (Resolve-Path -LiteralPath $OrchardExe).Path
+        Start-ScheduledTask -TaskName $updateTask
+        return
+    }
     if ($Action -eq 'Uninstall') {
         Assert-RegularPath $root
         Initialize-Directory
@@ -254,6 +366,7 @@ try {
         if (!$configuration.lifecycle_endpoint.StartsWith("$origin/api/windows-workers/") -or $configuration.runner_service -ne $runnerService) {
             throw 'Existing service configuration does not match this console.'
         }
+        Disable-OrchardUpdateTask
         if ($installed -and $installed.Status -ne 'Stopped') {
             # The supervisor holds StopPending while the assigned job drains.
             $service = Get-CimInstance -ClassName Win32_Service -Filter "Name='$supervisorService'"
@@ -414,16 +527,17 @@ try {
     $binaryAcl.SetAccessRule($execute)
     Set-Acl -LiteralPath $binary -AclObject $binaryAcl
     if ($InstallTray) {
-        $tray = Join-Path $root 'tray.ps1'
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tray.ps1') -Destination $tray
-        $trayAcl = Get-Acl -LiteralPath $tray
-        $trayAcl.SetAccessRule($execute)
-        Set-Acl -LiteralPath $tray -AclObject $trayAcl
-        $startup = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        $command = ('"{0}" -NoProfile -WindowStyle Hidden -Sta -File "{1}"' -f $startup,$tray)
-        Set-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name RunnerOrchard -Value $command
+        Install-NativeTray (Resolve-Path -LiteralPath $OrchardExe).Path
     }
     Start-Service -Name $supervisorService
+    if (!$NoUpdate) {
+        $installedVersion = & $binary version
+        if ($LASTEXITCODE -eq 0 -and $installedVersion -match '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+            Install-OrchardUpdateTask (Resolve-Path -LiteralPath $OrchardExe).Path
+        } else {
+            Write-Host 'Development builds do not install the automatic update task.'
+        }
+    }
     & $binary status
     exit $LASTEXITCODE
 } finally {

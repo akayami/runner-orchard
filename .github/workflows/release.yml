@@ -35,17 +35,40 @@ jobs:
       - run: go test -race ./...
       - run: python3 -m unittest discover -s macos -p 'test_*.py'
       - run: bash -n install.sh macos/install.sh macos/power-service.sh scripts/package-release.sh scripts/publish-release.sh
+  windows:
+    if: github.ref == 'refs/heads/main' && inputs.reviewed_sha == github.sha
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ github.sha }}", persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod, cache: false}
+      - run: go test ./...
+      - run: ./windows/test-update-task.ps1
+      - name: Build native tray
+        env: {VERSION: "${{ inputs.version }}"}
+        run: ./windows/build-tray.ps1 -Version $env:VERSION -Output "$env:RUNNER_TEMP/orchard-tray.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-tray-${{ inputs.version }}
+          path: ${{ runner.temp }}/orchard-tray.exe
+          if-no-files-found: error
+          retention-days: 7
   package:
-    needs: test
+    needs: [test, windows]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with: {ref: "${{ github.sha }}", persist-credentials: false}
       - uses: actions/setup-go@v5
         with: {go-version-file: go.mod, cache: false}
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-tray-${{ inputs.version }}
+          path: ${{ runner.temp }}/windows-tray
       - name: Build bundles
         env: {VERSION: "${{ inputs.version }}"}
-        run: scripts/package-release.sh "$VERSION" "$RUNNER_TEMP/dist"
+        run: scripts/package-release.sh "$VERSION" "$RUNNER_TEMP/dist" "$RUNNER_TEMP/windows-tray/orchard-tray.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: release-${{ inputs.version }}

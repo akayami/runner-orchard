@@ -235,8 +235,9 @@ func diskPath(runnerDirs []string) string {
 	return ""
 }
 
-// StampPath is where the collector records the version of the first report
-// the console accepted after it started. The updater's health check reads it.
+// StampPath records the accepted collector version. The Windows supervisor
+// refreshes the stamp for every successful report so an unattended updater
+// and operators can distinguish a healthy service from a stalled collector.
 func StampPath(c Config) string {
 	if c.IDFile == "" {
 		c.IDFile = "~/.local/share/runner-orchard/collector.id"
@@ -277,6 +278,8 @@ func Run(ctx context.Context, c Config) error {
 	next := time.Now().Add(2 * time.Second)
 	failures := 0
 	wasFailing := false
+	stampFailed := false
+	lastTick := time.Now().Round(0)
 	var osVersion string
 	if runtime.GOOS == "windows" {
 		_, _, osVersion, _ = host.PlatformInformationWithContext(ctx)
@@ -286,6 +289,17 @@ func Run(ctx context.Context, c Config) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
+			// Modern Standby and hibernation can suspend the collector while
+			// its network backoff is active. Use wall time for the gap so an
+			// awake Windows host retries promptly even if its monotonic clock
+			// stopped during sleep.
+			now := time.Now()
+			if runtime.GOOS == "windows" && now.Round(0).Sub(lastTick) > 15*time.Second {
+				next = now
+				failures = 0
+				log.Print("Windows telemetry retry after a sampling gap")
+			}
+			lastTick = now.Round(0)
 			if values, e := cpu.PercentWithContext(ctx, 0, false); e == nil && len(values) > 0 {
 				v := values[0]
 				latest = &v
@@ -321,7 +335,10 @@ func Run(ctx context.Context, c Config) error {
 			}
 			data, e := json.Marshal(r)
 			if e != nil {
-				return fmt.Errorf("cannot encode host telemetry")
+				log.Printf("cannot encode host telemetry: %v", e)
+				latest, peak = nil, nil
+				next = time.Now().Add(15 * time.Second)
+				continue
 			}
 			req, e := http.NewRequestWithContext(ctx, "POST", c.Endpoint, bytes.NewReader(data))
 			if e != nil {
@@ -331,15 +348,26 @@ func Run(ctx context.Context, c Config) error {
 			req.Header.Set("User-Agent", version.UserAgent())
 			resp, e := client.Do(req)
 			ok := false
+			reason := ""
 			if e == nil {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 				ok = resp.StatusCode == 204
+				if !ok {
+					reason = fmt.Sprintf("HTTP %d", resp.StatusCode)
+				}
+			} else {
+				reason = e.Error()
 			}
-			if ok && !stamped {
-				stamped = true
+			if ok && (!stamped || runtime.GOOS == "windows") {
 				if e := os.WriteFile(stamp, []byte(version.String()+"\n"), 0600); e != nil {
-					log.Print("cannot record accepted report: ", e)
+					if !stampFailed {
+						log.Print("cannot record accepted report: ", e)
+					}
+					stampFailed = true
+				} else {
+					stamped = true
+					stampFailed = false
 				}
 			}
 			if ok {
@@ -352,7 +380,7 @@ func Run(ctx context.Context, c Config) error {
 			} else {
 				failures++
 				if !wasFailing {
-					log.Print("telemetry unavailable; backing off without affecting builds")
+					log.Printf("telemetry unavailable (%s); backing off without affecting builds", reason)
 				}
 				wasFailing = true
 				delay := 15 * time.Second * time.Duration(1<<min(failures, 4))

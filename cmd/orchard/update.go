@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -23,10 +24,16 @@ import (
 // updateCommand installs the newest signed release, restarts the collector
 // service and rolls back if the new collector does not report.
 func updateCommand(args []string) error {
+	defaultDir, defaultConfig, defaultService := "", "", ""
+	if runtime.GOOS == "windows" {
+		defaultDir = filepath.Join(os.Getenv("ProgramData"), "RunnerOrchard")
+		defaultConfig = filepath.Join(defaultDir, "private", "supervisor.json")
+		defaultService = "RunnerOrchardSupervisor"
+	}
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	dir := fs.String("dir", "", "install directory holding the orchard symlink and versions/")
-	config := fs.String("config", "", "collector or agent configuration JSON (locates the report stamp)")
-	service := fs.String("service", "", "collector service: launchd label on macOS, systemd unit on Linux")
+	dir := fs.String("dir", defaultDir, "installation directory")
+	config := fs.String("config", defaultConfig, "collector or agent configuration JSON (locates the report stamp)")
+	service := fs.String("service", defaultService, "collector or supervisor service")
 	pre := fs.Bool("prerelease", false, "also install pre-releases")
 	repo := fs.String("repo", "akayami/runner-orchard", "GitHub repository publishing releases")
 	if err := fs.Parse(args); err != nil {
@@ -55,16 +62,24 @@ func updateCommand(args []string) error {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	ctx, stop := context.WithTimeout(ctx, 10*time.Minute)
+	timeout := 10 * time.Minute
+	if runtime.GOOS == "windows" {
+		timeout = 45 * time.Minute // a job assigned during draining must finish safely
+	}
+	ctx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
-	return update.Run(ctx, update.Options{
+	options := update.Options{
 		Repo: *repo, API: "https://api.github.com", Dir: *dir, Stamp: collector.StampPath(c),
 		Prerelease: *pre, Current: version.String(), OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Keys: keys, Client: &http.Client{Timeout: 5 * time.Minute},
 		Restart:       func() error { return restartService(*service) },
 		HealthTimeout: 3 * time.Minute,
 		Logf:          log.Printf,
-	})
+	}
+	if runtime.GOOS == "windows" {
+		return update.RunWindows(ctx, options, *service, *config)
+	}
+	return update.Run(ctx, options)
 }
 
 func restartService(name string) error {
