@@ -23,7 +23,10 @@ type Supervisor struct {
 	Remote interface {
 		SetEligible(context.Context, bool) (fleet.WindowsEligibility, error)
 	}
-	Listener  Listener
+	Listener Listener
+	// Held reports an operator hold kept outside the pause file, such as the
+	// macOS runner.py drain marker. It behaves like an indefinite pause.
+	Held      func() bool
 	idleSince time.Time
 }
 
@@ -32,6 +35,9 @@ type Supervisor struct {
 // assigned before the label removal propagates.
 func (s *Supervisor) Step(ctx context.Context, now time.Time) (Status, error) {
 	until, pauseErr := s.Pause.Until(now)
+	if s.Held != nil && s.Held() {
+		until = now.AddDate(100, 0, 0)
+	}
 	running, runningErr := s.Listener.Running()
 	busy, busyErr := s.Listener.Busy()
 	desired := Eligibility(now, until, s.Power(), pauseErr == nil && runningErr == nil && busyErr == nil, busy)
@@ -40,7 +46,7 @@ func (s *Supervisor) Step(ctx context.Context, now time.Time) (Status, error) {
 		s.idleSince = time.Time{}
 		// A stopped listener first confirms the label is absent. Recheck
 		// power immediately before starting it.
-		if !running && !busy && !remote.Busy && Eligibility(now, until, s.Power(), true, busy).Eligible {
+		if !running && !busy && !remote.Busy && Eligibility(now, until, s.Power(), true, busy).Eligible && (s.Held == nil || !s.Held()) {
 			if err := s.Listener.Start(); err != nil {
 				return failed(desired, err)
 			}

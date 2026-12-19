@@ -76,4 +76,51 @@ gh release download v0.2.0 --dir /tmp/orchard-v0.2.0
 go run ./cmd/orchard release verify -pubkey "$(cat internal/release/signing.pub)" -dir /tmp/orchard-v0.2.0
 ```
 
-Hosts do not update themselves yet; see the development plan.
+Installed hosts update themselves; see below.
+
+## Automatic updates
+
+Hosts installed from a release update the orchard binary themselves.
+Development builds (`dev+...`) never update.
+
+- macOS: `macos/agent_service.py install` adds the
+  `io.runner-orchard.updater` LaunchAgent, which runs `orchard update` at login
+  and hourly. `--prerelease` also takes release candidates; `--no-update` opts
+  out.
+- Linux: enable `runner-orchard-update.timer` (see `linux/README.md`).
+- Windows: not yet automatic; reinstall from a newer bundle.
+
+`orchard update`:
+
+- picks the newest published release newer than the running one; it never
+  downgrades.
+- checks `SHA256SUMS.sig` against the public keys built into the running
+  binary, then checks the bundle against `SHA256SUMS`.
+- installs the binary under `versions/<tag>/` and switches the `orchard`
+  symlink.
+- restarts the agent and waits up to three minutes for the collector to
+  record a report accepted by the console (the `last-report` file next to
+  `collector.id`).
+- without an accepted report, switches back, restarts the previous version and
+  appends the tag to `bad-versions` so it is not retried. Delete that file to
+  retry.
+- keeps the current and previous versions.
+
+It does not update the root power helper or the Python tooling.
+
+Manual checks on macOS:
+
+```bash
+~/.local/share/runner-orchard/agent/orchard version
+tail ~/.local/share/runner-orchard/agent/updater.log
+launchctl kickstart gui/$(id -u)/io.runner-orchard.updater   # check now
+```
+
+Linux:
+
+```bash
+journalctl -u runner-orchard-update.service
+sudo systemctl start runner-orchard-update.service
+```
+
+GitHub's release list can lag a minute after publishing.

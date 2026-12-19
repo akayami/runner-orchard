@@ -62,9 +62,9 @@ Set power_status to your installed supervisor's status file or leave it empty.
 Install as a login service without changing the build runner:
 
 ```bash
-python3 macos/collector_service.py install --binary dist/orchard --config config/local.collector.json
-python3 macos/collector_service.py status
-python3 macos/collector_service.py uninstall
+python3 macos/agent_service.py install --binary dist/orchard --config config/local.collector.json
+python3 macos/agent_service.py status
+python3 macos/agent_service.py uninstall
 ```
 
 The collector runs with lower priority. Its private config is stored with mode
@@ -157,8 +157,10 @@ The raw GitHub online/busy fields remain available in the state API.
 For a Mac, provision a unique 32-byte lifecycle credential in the operator vault.
 Add a `mac_workers` binding with the registration name, organization, immutable
 runner ID and SHA-256 of the decoded credential bytes, matching the Windows
-binding format. In the logged-in runner account, pipe its hex token privately to
-`python3 macos/power_routing.py install --runner-dir "$RUNNER_DIR" --console "$ORCHARD_HTTPS" --ca "$ORCHARD_CA"`.
+binding format. Pipe the 64-hex lifecycle token on stdin to:
+`python3 macos/agent_service.py install --binary bin/orchard --lifecycle-endpoint "$ORCHARD_HTTPS/api/mac-workers/NAME" --runner-id ID --ca "$ORCHARD_CA"`.
+Add `--config COLLECTOR.json` to keep collector settings, and `--prerelease` or
+`--no-update` as needed.
 The power agent runs independently of the build listener and preserves the
 runner's signing session and other labels. Install the binding and supervisor
 when commissioning another Mac. The Windows installer supplies its SCM

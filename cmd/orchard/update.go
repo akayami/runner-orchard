@@ -25,7 +25,7 @@ import (
 func updateCommand(args []string) error {
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
 	dir := fs.String("dir", "", "install directory holding the orchard symlink and versions/")
-	config := fs.String("config", "", "collector configuration JSON (locates the report stamp)")
+	config := fs.String("config", "", "collector or agent configuration JSON (locates the report stamp)")
 	service := fs.String("service", "", "collector service: launchd label on macOS, systemd unit on Linux")
 	pre := fs.Bool("prerelease", false, "also install pre-releases")
 	repo := fs.String("repo", "akayami/runner-orchard", "GitHub repository publishing releases")
@@ -39,8 +39,14 @@ func updateCommand(args []string) error {
 	if err != nil {
 		return fmt.Errorf("cannot read collector configuration")
 	}
+	// Accept a collector configuration or an agent configuration that nests one.
+	var nested struct {
+		Collector *collector.Config `json:"collector"`
+	}
 	var c collector.Config
-	if err := json.Unmarshal(data, &c); err != nil {
+	if err := json.Unmarshal(data, &nested); err == nil && nested.Collector != nil {
+		c = *nested.Collector
+	} else if err := json.Unmarshal(data, &c); err != nil {
 		return fmt.Errorf("invalid collector configuration: %w", err)
 	}
 	keys, err := release.TrustedKeys()

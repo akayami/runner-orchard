@@ -251,8 +251,10 @@ def resume(config):
     # config.sh tolerates duplicates of built-in labels; the REST API rejects them.
     defaults = {"self-hosted", "macos", "linux", "windows", "arm", "arm64", "x64"}
     custom = [label for label in config["labels"] if label.lower() not in defaults]
-    routing = Path.home() / ".local/share/runner-orchard/power-routing/config.json"
-    if routing.is_file() and Path(json.loads(routing.read_text())["root"]) == BASE:
+    # With a lifecycle binding the Orchard agent owns the routing label.
+    agent = Path.home() / ".local/share/runner-orchard/agent/agent.json"
+    settings = json.loads(agent.read_text()) if agent.is_file() else {}
+    if settings.get("lifecycle_endpoint") and Path(settings.get("runner_dir", "")) == BASE:
         custom = [label for label in custom if label.lower() != "apple-build"]
     if custom:
         github(endpoint + "/labels", "POST", {"labels": custom})
@@ -276,8 +278,6 @@ def uninstall(config, timeout):
         raise RuntimeError("Unregistration failed; runner is stopped. Retry after checking GitHub access")
     for name in (".drained", "machine-config.json"):
         (BASE / name).unlink(missing_ok=True)
-    import health
-    health.uninstall()
     print(f"Unregistered. Build files retained at {BASE}; power service is managed separately.")
 
 

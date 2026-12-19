@@ -108,3 +108,27 @@ func TestSupervisorFailsClosedWhenControlIsUnavailable(t *testing.T) {
 		t.Fatal("idle worker was not kept stopped during outage")
 	}
 }
+
+func TestSupervisorHoldKeepsListenerOffOnAC(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	ac, held := true, true
+	listener := &testListener{}
+	routing := &testRouting{}
+	s := Supervisor{Pause: PauseFile(filepath.Join(t.TempDir(), "pause")), Power: func() *bool { return &ac },
+		Listener: listener, Remote: routing, Held: func() bool { return held }}
+	for i := range 3 {
+		status, err := s.Step(ctx, now.Add(time.Duration(i)*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.State != "paused" || routing.eligible || listener.starts != 0 {
+			t.Fatalf("hold ignored: %+v starts=%d", status, listener.starts)
+		}
+	}
+	held = false
+	s.Step(ctx, now.Add(5*time.Minute))
+	if listener.starts != 1 {
+		t.Fatal("releasing the hold did not start the listener")
+	}
+}
