@@ -6,11 +6,15 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
 func TestSignVerify(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("private signing key file permissions are POSIX-specific; Windows verifies releases")
+	}
 	dir := t.TempDir()
 	keyPath := filepath.Join(dir, "release.key")
 	pubText, err := GenerateKey(keyPath)

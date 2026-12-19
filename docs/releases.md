@@ -6,7 +6,7 @@ Each release publishes one bundle per platform plus a signed checksum file:
 |---|---|
 | `runner-orchard-VERSION-darwin-arm64.tar.gz`, `…-darwin-amd64.tar.gz` | `bin/orchard`, `bin/runner-orchard-power` (macOS 12+), `install.sh`, `macos/` |
 | `runner-orchard-VERSION-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | `bin/orchard`, `linux/` runner kit |
-| `runner-orchard-VERSION-windows-amd64.zip` | `bin/orchard.exe`, `windows/` scripts |
+| `runner-orchard-VERSION-windows-amd64.zip` | `bin/orchard.exe`, `bin/orchard-tray.exe`, `windows/` tooling |
 | `SHA256SUMS`, `SHA256SUMS.sig` | SHA-256 of every bundle, Ed25519 signature over that file |
 
 Every bundle also carries `VERSION`, `config/` examples, docs and licences.
@@ -59,7 +59,7 @@ key, signed with the old one, before signing with the new key.
 1. Merge to `main` and note the full commit SHA you reviewed.
 2. Run the **Release** workflow with that SHA and a version (`v0.2.0`, or
    `v0.2.0-rc.1` for a pre-release). It tests the commit, packages every bundle
-   on a GitHub-hosted macOS runner and uploads them to an unsigned **draft**
+   on GitHub-hosted macOS and Windows runners and uploads them to an unsigned **draft**
    release. Release CI never uses self-hosted runners, because this repository
    is public.
    Only the final job holds a write token, and it runs no repository build code.
@@ -80,7 +80,8 @@ Installed hosts update themselves; see below.
 
 ## Automatic updates
 
-Hosts installed from a release update the orchard binary themselves.
+Hosts installed from a release update the orchard binary themselves; Windows
+also updates its scheduled updater and native tray from the complete bundle.
 Development builds (`dev+...`) never update.
 
 - macOS: `macos/agent_service.py install` adds the
@@ -88,7 +89,11 @@ Development builds (`dev+...`) never update.
   and hourly. `--prerelease` also takes release candidates; `--no-update` opts
   out.
 - Linux: enable `runner-orchard-update.timer` (see `linux/README.md`).
-- Windows: not yet automatic; reinstall from a newer bundle.
+- Windows: the `RunnerOrchardUpdate` SYSTEM scheduled task checks at startup
+  and hourly. It drains an idle runner, verifies the entire Windows ZIP,
+  replaces the supervisor/CLI, and waits for a new accepted report before
+  switching its own executable and the native tray. Interrupted updates are
+  recovered on the next run. See [Windows unattended updates](../windows/README.md#unattended-updates).
 
 `orchard update`:
 
@@ -96,17 +101,19 @@ Development builds (`dev+...`) never update.
   downgrades.
 - checks `SHA256SUMS.sig` against the public keys built into the running
   binary, then checks the bundle against `SHA256SUMS`.
-- installs the binary under `versions/<tag>/` and switches the `orchard`
-  symlink.
+- on macOS and Linux, installs the binary under `versions/<tag>/` and switches
+  the `orchard` symlink; on Windows, stages the full signed bundle under
+  `versions/<tag>/` and replaces the supervisor/CLI executable after draining.
 - restarts the agent and waits up to three minutes for the collector to
   record a report accepted by the console (the `last-report` file next to
   `collector.id`).
 - without an accepted report, switches back, restarts the previous version and
   appends the tag to `bad-versions` so it is not retried. Delete that file to
   retry.
-- keeps the current and previous versions.
+- keeps the current and previous versions. Windows also retains older bundles
+  while an updater or tray executable is still running from them.
 
-It does not update the root power helper or the Python tooling.
+The macOS/Linux updater does not update the root power helper or Python tooling.
 
 Manual checks on macOS:
 

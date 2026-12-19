@@ -46,6 +46,9 @@ type Options struct {
 	Restart       func() error
 	HealthTimeout time.Duration
 	Logf          func(string, ...any)
+	// InstallWindows installs a verified Windows bundle. It runs from a
+	// different executable than the Windows supervisor it replaces.
+	InstallWindows func(context.Context, string, []byte) error
 }
 
 var semverRE = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.]+))?$`)
@@ -125,6 +128,9 @@ type ghRelease struct {
 }
 
 func (o *Options) assetName(tag string) string {
+	if o.OS == "windows" {
+		return fmt.Sprintf("runner-orchard-%s-%s-%s.zip", tag, o.OS, o.Arch)
+	}
 	return fmt.Sprintf("runner-orchard-%s-%s-%s.tar.gz", tag, o.OS, o.Arch)
 }
 
@@ -189,8 +195,8 @@ func Run(ctx context.Context, o Options) error {
 		o.Logf("running %s, not a release build; not updating", o.Current)
 		return nil
 	}
-	if o.OS == "windows" {
-		return errors.New("automatic updates are not supported on Windows yet")
+	if o.OS == "windows" && o.InstallWindows == nil {
+		return errors.New("Windows updates require a Windows installation handler")
 	}
 	var buf bytes.Buffer
 	if err := o.get(ctx, fmt.Sprintf("%s/repos/%s/releases?per_page=30", o.API, o.Repo), 4<<20, &buf); err != nil {
@@ -243,6 +249,9 @@ func Run(ctx context.Context, o Options) error {
 		return fmt.Errorf("%s does not match SHA256SUMS", name)
 	}
 	o.Logf("installing %s", r.Tag)
+	if o.OS == "windows" {
+		return o.InstallWindows(ctx, r.Tag, archive.Bytes())
+	}
 	binary, err := o.extract(r.Tag, archive.Bytes())
 	if err != nil {
 		return err
