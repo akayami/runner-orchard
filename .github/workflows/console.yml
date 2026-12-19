@@ -17,7 +17,7 @@ env:
 jobs:
   test:
     if: github.ref == 'refs/heads/main' && inputs.reviewed_sha == github.sha
-    runs-on: akayami-ops-arc
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: {ref: "${{ github.sha }}", persist-credentials: false}
@@ -35,7 +35,7 @@ jobs:
   image:
     if: inputs.publish_image
     needs: test
-    runs-on: akayami-ops-arc
+    runs-on: ubuntu-latest
     permissions: {contents: read, packages: write}
     steps:
       - uses: actions/checkout@v4

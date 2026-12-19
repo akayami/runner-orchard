@@ -59,7 +59,9 @@ key, signed with the old one, before signing with the new key.
 1. Merge to `main` and note the full commit SHA you reviewed.
 2. Run the **Release** workflow with that SHA and a version (`v0.2.0`, or
    `v0.2.0-rc.1` for a pre-release). It tests the commit, packages every bundle
-   on an `apple-build` Mac and uploads them to an unsigned **draft** release.
+   on a GitHub-hosted macOS runner and uploads them to an unsigned **draft**
+   release. Release CI never uses self-hosted runners, because this repository
+   is public.
    Only the final job holds a write token, and it runs no repository build code.
 3. Locally, from a checkout, logged into gcloud: `scripts/publish-release.sh v0.2.0`.
    It downloads the draft, re-hashes every asset against `SHA256SUMS`, signs it
