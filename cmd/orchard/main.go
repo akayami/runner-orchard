@@ -27,7 +27,7 @@ func main() {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: orchard serve|collect|supervise -config FILE | orchard status|pause|resume|version")
+		return fmt.Errorf("usage: orchard serve|collect|supervise -config FILE | orchard status|pause|resume|update|version")
 	}
 	switch os.Args[1] {
 	case "version", "-version", "--version":
@@ -35,6 +35,8 @@ func run() error {
 		return nil
 	case "release":
 		return releaseCommand(os.Args[2:])
+	case "update":
+		return updateCommand(os.Args[2:])
 	case "status", "pause", "resume":
 		return workerCommand(os.Args[1], os.Args[2:])
 	case "power-snapshot", "power-restore":

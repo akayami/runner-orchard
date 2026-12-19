@@ -235,7 +235,17 @@ func diskPath(runnerDirs []string) string {
 	return ""
 }
 
+// StampPath is where the collector records the version of the first report
+// the console accepted after it started. The updater's health check reads it.
+func StampPath(c Config) string {
+	if c.IDFile == "" {
+		c.IDFile = "~/.local/share/runner-orchard/collector.id"
+	}
+	return filepath.Join(filepath.Dir(expand(c.IDFile)), "last-report")
+}
+
 func Run(ctx context.Context, c Config) error {
+	stamp, stamped := StampPath(c), false
 	u, err := url.Parse(c.Endpoint)
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
 		return fmt.Errorf("endpoint must be an HTTP(S) telemetry URL without credentials")
@@ -325,6 +335,12 @@ func Run(ctx context.Context, c Config) error {
 				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 				resp.Body.Close()
 				ok = resp.StatusCode == 204
+			}
+			if ok && !stamped {
+				stamped = true
+				if e := os.WriteFile(stamp, []byte(version.String()+"\n"), 0600); e != nil {
+					log.Print("cannot record accepted report: ", e)
+				}
 			}
 			if ok {
 				if wasFailing {
