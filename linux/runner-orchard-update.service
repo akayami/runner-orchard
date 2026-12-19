@@ -1,0 +1,16 @@
+# Install as /etc/systemd/system/runner-orchard-update.service, with
+# runner-orchard-update.timer. Runs as root only to switch the collector's
+# binary and restart it; every release is signature-checked before use.
+[Unit]
+Description=Runner Orchard collector update
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/runner-orchard/orchard update -dir /usr/local/lib/runner-orchard -config /etc/runner-orchard/collector.json -service runner-orchard-collector.service
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/lib/runner-orchard
+ProtectHome=yes
+PrivateTmp=yes

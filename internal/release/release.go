@@ -13,6 +13,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -181,4 +182,28 @@ func CheckFiles(dir string, sums map[string]string) error {
 		}
 	}
 	return nil
+}
+
+//go:embed signing.pub
+var signingPub string
+
+// TrustedKeys returns the release public keys built into this binary, one per
+// non-empty, non-comment line of signing.pub.
+func TrustedKeys() ([]ed25519.PublicKey, error) {
+	var keys []ed25519.PublicKey
+	for _, line := range strings.Split(signingPub, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, err := ParsePublicKey(line)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil, errors.New("no trusted release keys")
+	}
+	return keys, nil
 }

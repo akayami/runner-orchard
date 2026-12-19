@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/akayami/runner-orchard/internal/collector"
+	"github.com/akayami/runner-orchard/internal/release"
+	"github.com/akayami/runner-orchard/internal/update"
+	"github.com/akayami/runner-orchard/internal/version"
+)
+
+// updateCommand installs the newest signed release, restarts the collector
+// service and rolls back if the new collector does not report.
+func updateCommand(args []string) error {
+	fs := flag.NewFlagSet("update", flag.ContinueOnError)
+	dir := fs.String("dir", "", "install directory holding the orchard symlink and versions/")
+	config := fs.String("config", "", "collector configuration JSON (locates the report stamp)")
+	service := fs.String("service", "", "collector service: launchd label on macOS, systemd unit on Linux")
+	pre := fs.Bool("prerelease", false, "also install pre-releases")
+	repo := fs.String("repo", "akayami/runner-orchard", "GitHub repository publishing releases")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *dir == "" || *config == "" || *service == "" {
+		return fmt.Errorf("usage: orchard update -dir DIR -config FILE -service NAME [-prerelease]")
+	}
+	data, err := os.ReadFile(*config)
+	if err != nil {
+		return fmt.Errorf("cannot read collector configuration")
+	}
+	var c collector.Config
+	if err := json.Unmarshal(data, &c); err != nil {
+		return fmt.Errorf("invalid collector configuration: %w", err)
+	}
+	keys, err := release.TrustedKeys()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	ctx, stop := context.WithTimeout(ctx, 10*time.Minute)
+	defer stop()
+	return update.Run(ctx, update.Options{
+		Repo: *repo, API: "https://api.github.com", Dir: *dir, Stamp: collector.StampPath(c),
+		Prerelease: *pre, Current: version.String(), OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Keys: keys, Client: &http.Client{Timeout: 5 * time.Minute},
+		Restart:       func() error { return restartService(*service) },
+		HealthTimeout: 3 * time.Minute,
+		Logf:          log.Printf,
+	})
+}
+
+func restartService(name string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("/bin/launchctl", "kickstart", "-k", fmt.Sprintf("gui/%d/%s", os.Getuid(), name))
+	case "linux":
+		cmd = exec.Command("systemctl", "restart", name)
+	default:
+		return fmt.Errorf("service restart is not supported on %s", runtime.GOOS)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("restarting %s: %v: %s", name, err, out)
+	}
+	return nil
+}

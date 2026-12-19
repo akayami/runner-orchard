@@ -65,10 +65,16 @@ deregister the runners themselves.
 
 ## Collector service
 
-Build `orchard` for `linux/amd64` (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go
-build -trimpath -o orchard ./cmd/orchard`), install it as
-`/usr/local/bin/orchard`, and write `/etc/runner-orchard/collector.json`
-(synthetic values):
+Install the `orchard` binary from a release bundle into a versioned directory,
+so the updater can switch versions and roll back:
+
+```bash
+v=$(bin/orchard version)
+sudo install -D -m 755 bin/orchard /usr/local/lib/runner-orchard/versions/$v/orchard
+sudo ln -sfn /usr/local/lib/runner-orchard/versions/$v/orchard /usr/local/lib/runner-orchard/orchard
+```
+
+Then write `/etc/runner-orchard/collector.json` (synthetic values):
 
 ```json
 {
@@ -79,9 +85,10 @@ build -trimpath -o orchard ./cmd/orchard`), install it as
 }
 ```
 
-Install `runner-orchard-collector.service` (it runs as a locked `ci-runner`
+Install `runner-orchard-collector.service`, `runner-orchard-update.service` and
+`runner-orchard-update.timer` (it runs as a locked `ci-runner`
 account with uid 1001, which owns the slot state directories; the file shows
-how to create it) and `systemctl enable --now runner-orchard-collector`. The
+how to create it) and `systemctl enable --now runner-orchard-collector runner-orchard-update.timer`. The
 collector only reads the `.runner` files, never the credentials. Measured cost is the same as the macOS collector: one small HTTP POST
 every 15 s and no process scans. If the console is unreachable the collector
 backs off exponentially (up to 4 minutes between attempts) and resumes the

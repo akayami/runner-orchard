@@ -1,0 +1,12 @@
+# Install as /etc/systemd/system/runner-orchard-update.timer.
+[Unit]
+Description=Hourly Runner Orchard collector update
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=1h
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
