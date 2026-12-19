@@ -11,7 +11,7 @@ permissions:
 jobs:
   python:
     if: github.ref == 'refs/heads/main' && inputs.reviewed_sha == github.sha
-    runs-on: akayami-ops-arc
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,9 +21,7 @@ jobs:
       - run: bash -n install.sh macos/install.sh macos/power-service.sh
   swift:
     if: github.ref == 'refs/heads/main' && inputs.reviewed_sha == github.sha
-    runs-on:
-      group: apple-builds
-      labels: [self-hosted, macOS, ARM64, apple-build]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:

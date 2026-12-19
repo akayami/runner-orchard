@@ -2,6 +2,8 @@ name: Release
 # Builds every platform bundle from a reviewed main commit and uploads them to
 # an unsigned DRAFT release. A maintainer then verifies, signs and publishes it
 # locally with scripts/publish-release.sh; the signing key is never on GitHub.
+# GitHub-hosted runners only: this repository is public, and self-hosted
+# runner groups must never accept public-repository workflows.
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +23,7 @@ concurrency:
 jobs:
   test:
     if: github.ref == 'refs/heads/main' && inputs.reviewed_sha == github.sha
-    runs-on: akayami-ops-arc
+    runs-on: ubuntu-latest
     steps:
       - name: Validate version
         env: {VERSION: "${{ inputs.version }}"}
@@ -35,9 +37,7 @@ jobs:
       - run: bash -n install.sh macos/install.sh macos/power-service.sh scripts/package-release.sh scripts/publish-release.sh
   package:
     needs: test
-    runs-on:
-      group: apple-builds
-      labels: [self-hosted, macOS, ARM64, apple-build]
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with: {ref: "${{ github.sha }}", persist-credentials: false}
@@ -54,7 +54,7 @@ jobs:
           retention-days: 7
   draft:
     needs: package
-    runs-on: akayami-ops-arc
+    runs-on: ubuntu-latest
     # The only job with a write token, and it never runs repository build code.
     permissions: {contents: write}
     steps:
