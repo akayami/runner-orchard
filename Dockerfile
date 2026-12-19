@@ -7,7 +7,9 @@ COPY cmd cmd
 COPY internal internal
 ARG TARGETOS=linux
 ARG TARGETARCH=arm64
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOMAXPROCS=2 go build -p 2 -trimpath -ldflags='-s -w' -o /orchard ./cmd/orchard
+# Release tag or dev+<sha>, shown in the console footer and /api/state.
+ARG VERSION=
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOMAXPROCS=2 go build -p 2 -trimpath -ldflags="-s -w -X github.com/akayami/runner-orchard/internal/version.Version=${VERSION}" -o /orchard ./cmd/orchard
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /orchard /orchard

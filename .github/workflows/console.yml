@@ -54,3 +54,4 @@ jobs:
           push: true
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           tags: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          build-args: VERSION=dev+${{ github.sha }}
