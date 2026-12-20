@@ -33,7 +33,11 @@ x-runner: &runner
   entrypoint: ["/bin/bash", "/opt/orchard/entrypoint.sh"]
   environment:
     DOCKER_HOST: unix:///var/run/docker.sock
+    ACTIONS_RUNNER_HOOK_JOB_STARTED: /opt/orchard/job-started.sh
     ACTIONS_RUNNER_HOOK_JOB_COMPLETED: /opt/orchard/job-completed.sh
+    # Optional host lock shared with other slots (see ci/job-started.sh).
+    ORCHARD_HOST_LOCK: ${ORCHARD_HOST_LOCK:-}
+    ORCHARD_HOST_LOCK_MODE: shared
   mem_limit: ${RUNNER_MEMORY:-1536m}
   cpus: ${RUNNER_CPUS:-2}
 
@@ -44,7 +48,7 @@ services:
   runner-1:
     <<: *runner
     depends_on: [dind-1]
-    volumes: ["sock-1:/var/run", "./state/runner-1:/state", "./ci:/opt/orchard:ro"]
+    volumes: ["sock-1:/var/run", "./state/runner-1:/state", "./ci:/opt/orchard:ro", "./locks:/locks"]
 
   dind-2:
     <<: *dind
@@ -52,7 +56,7 @@ services:
   runner-2:
     <<: *runner
     depends_on: [dind-2]
-    volumes: ["sock-2:/var/run", "./state/runner-2:/state", "./ci:/opt/orchard:ro"]
+    volumes: ["sock-2:/var/run", "./state/runner-2:/state", "./ci:/opt/orchard:ro", "./locks:/locks"]
 
 volumes:
   sock-1: {}
