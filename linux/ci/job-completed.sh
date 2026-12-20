@@ -2,6 +2,8 @@
 # Controller-managed runner pods get a brand-new dind per job. Emulate that for
 # containers, volumes and networks, keep bounded image/build caches, and drop
 # stale workspaces. Never fails the job.
+# Release the optional host lock taken by job-started.sh.
+[ -f /tmp/orchard-host-lock.pid ] && kill "$(cat /tmp/orchard-host-lock.pid)" 2>/dev/null; rm -f /tmp/orchard-host-lock.pid
 docker ps -aq | xargs -r docker rm -f >/dev/null 2>&1
 docker volume ls -q | xargs -r docker volume rm -f >/dev/null 2>&1
 docker network prune -f >/dev/null 2>&1
