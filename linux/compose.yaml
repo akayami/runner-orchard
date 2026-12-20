@@ -13,7 +13,17 @@ x-dind: &dind
     DOCKER_TLS_CERTDIR: ""
   # The socket group must match the docker group of the runner user inside
   # RUNNER_IMAGE (123 in the official actions-runner image).
-  command: ["dockerd", "--host=unix:///var/run/docker.sock", "--group=${DOCKER_GID:-123}"]
+  # The inner bridge and job networks must not reuse the host's docker ranges:
+  # by default both sides use 172.17.0.1/16, and hosts that point Docker DNS at
+  # the host docker0 address (e.g. systemd-resolved DNSStubListenerExtra=172.17.0.1
+  # with "dns": ["172.17.0.1"]) then lose all DNS inside the sidecar, so image
+  # pulls and job containers fail with "lookup … on 127.0.0.11:53: server misbehaving".
+  command:
+    - dockerd
+    - --host=unix:///var/run/docker.sock
+    - --group=${DOCKER_GID:-123}
+    - --bip=${DIND_BIP:-10.250.0.1/24}
+    - --default-address-pool=base=${DIND_ADDRESS_POOL:-10.251.0.0/16},size=24
   mem_limit: ${DIND_MEMORY:-4608m}
   cpus: ${DIND_CPUS:-3.5}
 

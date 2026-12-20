@@ -32,6 +32,12 @@ persistent rather than ephemeral, which is what keeps organisation credentials
 off the host; jobs from all repositories allowed in the runner group share the
 slot, as with any persistent self-hosted runner.
 
+Each slot's Docker-in-Docker uses its own address ranges (`DIND_BIP`,
+`DIND_ADDRESS_POOL`, defaults 10.250.0.1/24 and 10.251.0.0/16). Keep them clear
+of the host's Docker ranges: if the inner bridge reused 172.17.0.1 while the
+host serves container DNS on its own docker0 (172.17.0.1), every lookup inside
+the sidecar would go to itself and fail.
+
 Each slot's resources are capped in `.env` (dind holds the job's containers).
 On a laptop, also install `logind-always-on.conf` so lid closure or idleness
 never suspends the host mid-job.
