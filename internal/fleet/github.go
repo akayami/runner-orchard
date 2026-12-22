@@ -94,6 +94,121 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	g.etags[path] = resp.Header.Get("ETag")
 	return nil
 }
+
+// GroupsSnapshot builds one atomic runner-group snapshot for an organization:
+// group names by id, plus runner membership (runner id -> group name) read
+// from each group's runner list, because the runner list itself carries no
+// group. Any error on any page or group returns no partial snapshot. It does
+// not use the shared etag cache and never sets the shared rate-limit
+// backoff, so a 403/429 here cannot delay runner, job or worker-control
+// calls; it also skips the fetch while a shared backoff is active.
+func (g *GitHub) GroupsSnapshot(ctx context.Context, org string) (GroupSnapshot, error) {
+	if !ValidScope("orgs/" + org) {
+		return GroupSnapshot{}, fmt.Errorf("invalid organization")
+	}
+	g.mu.Lock()
+	backoff := time.Now().Before(g.RetryAfter)
+	g.mu.Unlock()
+	if backoff {
+		return GroupSnapshot{}, fmt.Errorf("GitHub rate limit backoff active")
+	}
+	snapshot := GroupSnapshot{Names: map[int64]string{}, Members: map[int64]string{}}
+	groups, err := g.groupsPage(ctx, org, 1)
+	if err != nil {
+		return GroupSnapshot{}, err
+	}
+	for _, group := range groups {
+		snapshot.Names[group.ID] = group.Name
+	}
+	for page := 1; len(groups) == 100; page++ {
+		if page >= 20 {
+			return GroupSnapshot{}, fmt.Errorf("group pagination limit exceeded")
+		}
+		groups, err = g.groupsPage(ctx, org, page+1)
+		if err != nil {
+			return GroupSnapshot{}, err
+		}
+		for _, group := range groups {
+			snapshot.Names[group.ID] = group.Name
+		}
+	}
+	for id, name := range snapshot.Names {
+		for page := 1; ; page++ {
+			if page > 20 {
+				return GroupSnapshot{}, fmt.Errorf("group runner pagination limit exceeded")
+			}
+			members, err := g.groupRunnersPage(ctx, org, id, page)
+			if err != nil {
+				return GroupSnapshot{}, err
+			}
+			for _, runner := range members {
+				snapshot.Members[runner.ID] = name
+			}
+			if len(members) < 100 {
+				break
+			}
+		}
+	}
+	return snapshot, nil
+}
+
+func (g *GitHub) groupsPage(ctx context.Context, org string, page int) ([]Group, error) {
+	var result struct {
+		Groups []Group `json:"runner_groups"`
+	}
+	if err := g.snapshotGet(ctx, fmt.Sprintf("/orgs/%s/actions/runner-groups?per_page=100&page=%d", org, page), &result); err != nil {
+		return nil, err
+	}
+	return result.Groups, nil
+}
+
+func (g *GitHub) groupRunnersPage(ctx context.Context, org string, id int64, page int) ([]Runner, error) {
+	var result struct {
+		Runners []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"runners"`
+	}
+	if err := g.snapshotGet(ctx, fmt.Sprintf("/orgs/%s/actions/runner-groups/%d/runners?per_page=100&page=%d", org, id, page), &result); err != nil {
+		return nil, err
+	}
+	out := make([]Runner, 0, len(result.Runners))
+	for _, r := range result.Runners {
+		out = append(out, Runner{ID: r.ID, Name: r.Name})
+	}
+	return out, nil
+}
+
+// snapshotGet performs a GET without touching the shared etag cache or the
+// shared rate-limit backoff, and without holding the mutex during the request.
+func (g *GitHub) snapshotGet(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", g.Base+path, nil)
+	if err != nil {
+		return err
+	}
+	if token := g.Token(); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", version.UserAgent())
+	resp, err := g.Client.Do(req)
+	if err != nil {
+		return fmt.Errorf("GitHub request unavailable")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
+	if err != nil || len(data) > 4*1024*1024 {
+		return fmt.Errorf("GitHub response too large or unreadable")
+	}
+	if err = json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("invalid GitHub response")
+	}
+	return nil
+}
+
 func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 	if !ValidScope(scope) {
 		return nil, fmt.Errorf("invalid GitHub scope")

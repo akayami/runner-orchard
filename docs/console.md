@@ -106,10 +106,10 @@ url = "http://127.0.0.1:8787/mcp"
 ```
 
 Tools: list_runners, get_runner (`scope#id`), list_hosts, get_host, list_active_jobs,
-get_host_history (1–120 minutes) and get_fleet_health. All tools use the same state
+get_host_history (1–120 minutes), get_fleet_health and get_runner_drift. All tools use the same state
 as the web UI. None execute commands, modify hosts, control power or cancel jobs.
 
-HTTP endpoints: GET /api/state, GET /api/history/{host-id}?minutes=120,
+HTTP endpoints: GET /api/state, GET /api/drift, GET /api/history/{host-id}?minutes=120,
 POST /api/telemetry, GET /metrics and GET /healthz. GET /api/enrollment discovers
 provisioning; when enabled, POST /api/enrollment creates a request, and
 POST /api/enrollment/{id}/approve or /claim completes its setup handoff.

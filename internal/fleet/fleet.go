@@ -74,6 +74,10 @@ type Host struct {
 	Version  string    `json:"version,omitempty"`
 	Received time.Time `json:"received"`
 	Stale    bool      `json:"stale"`
+	// onlineSince records when the worker last transitioned to online; it is
+	// internal and used to decide whether a runner poll can prove a label
+	// was present.
+	onlineSince time.Time
 }
 type Point struct {
 	Time   time.Time `json:"time"`
@@ -93,6 +97,14 @@ type Runner struct {
 	Busy         bool     `json:"busy"`
 	Labels       []string `json:"labels"`
 	HostID       string   `json:"host_id,omitempty"`
+}
+
+// GroupSnapshot is one scope's runner-group state from a single refresh:
+// group names by id, and runner membership by runner id. Membership comes
+// from the group-runners endpoints because the runner list carries no group.
+type GroupSnapshot struct {
+	Names   map[int64]string
+	Members map[int64]string
 }
 type Job struct {
 	ID         int64  `json:"id"`
@@ -120,18 +132,20 @@ type View struct {
 	Sources        map[string]Source `json:"sources"`
 }
 type State struct {
-	mu       sync.RWMutex
-	hosts    map[string]Host
-	history  map[string][]Point
-	runners  map[string][]Runner
-	jobs     map[string][]Job
-	sources  map[string]Source
-	now      func() time.Time
-	maxHosts int
+	mu           sync.RWMutex
+	hosts        map[string]Host
+	history      map[string][]Point
+	runners      map[string][]Runner
+	jobs         map[string][]Job
+	sources      map[string]Source
+	groups       map[string]GroupSnapshot
+	groupSources map[string]Source
+	now          func() time.Time
+	maxHosts     int
 }
 
 func New() *State {
-	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, now: time.Now, maxHosts: 128}
+	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, groups: map[string]GroupSnapshot{}, groupSources: map[string]Source{}, now: time.Now, maxHosts: 128}
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
@@ -183,7 +197,16 @@ func (s *State) IngestVersion(r Report, collectorVersion string) error {
 		return errors.New("host limit reached")
 	}
 	now := s.now().UTC()
-	s.hosts[r.ID] = Host{Report: r, Version: collectorVersion, Received: now}
+	onlineSince := s.hosts[r.ID].onlineSince
+	if r.Worker != nil && r.Worker.State == "online" {
+		prev := s.hosts[r.ID]
+		// A transition is only continuous while reports keep arriving within
+		// the freshness window; a gap restarts it.
+		if onlineSince.IsZero() || prev.Worker == nil || prev.Worker.State != "online" || now.Sub(prev.Received) > hostFreshWindow {
+			onlineSince = now
+		}
+	}
+	s.hosts[r.ID] = Host{Report: r, Version: collectorVersion, Received: now, onlineSince: onlineSince}
 	points := s.history[r.ID]
 	cutoff := now.Add(-2 * time.Hour)
 	i := 0
@@ -217,6 +240,49 @@ func (s *State) Update(key string, runners []Runner, jobs []Job, err error) {
 	if jobs != nil {
 		s.jobs[key] = jobs
 	}
+}
+
+// UpdateGroups records a background runner-group snapshot for a scope. Any
+// error marks the snapshot not fresh at once; the last names are kept.
+func (s *State) UpdateGroups(scope string, snapshot GroupSnapshot, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.groupSources[scope]
+	if err != nil {
+		old.Error = err.Error()
+		old.Stale = true
+		s.groupSources[scope] = old
+		return
+	}
+	now := s.now().UTC()
+	s.groupSources[scope] = Source{Updated: &now}
+	s.groups[scope] = snapshot
+}
+
+// GroupSource returns the last group snapshot for a scope and its freshness.
+func (s *State) GroupSource(scope string) (GroupSnapshot, Source) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	snapshot := s.groups[scope]
+	source := s.groupSources[scope]
+	source.Stale = source.Error != "" || source.Updated == nil || s.now().Sub(*source.Updated) > GroupMaxAge
+	return snapshot, source
+}
+
+// HostOnlineSince reports when the host's worker last transitioned to
+// online; zero when it never did.
+func (s *State) HostOnlineSince(id string) time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.hosts[id].onlineSince
+}
+
+// SetClock replaces the state clock. Intended for tests that need to age
+// snapshots without waiting.
+func (s *State) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
 }
 
 // availability describes admission separately from the runner's GitHub connection and job state.
@@ -255,6 +321,59 @@ func availability(r Runner, host Host, source Source, now time.Time) string {
 		return "ready"
 	}
 	return "waiting"
+}
+
+// CapabilityDriftMargin is the minimum gap between the last successful
+// runner poll of a scope and the latest online report from the host before a
+// missing capability label counts as drift: the poll must have seen the label
+// missing, and a later report must still show the worker online.
+const CapabilityDriftMargin = 5 * time.Second
+
+// hostFreshWindow is the telemetry freshness window used for availability
+// and for deciding whether an online report continues a known transition.
+const hostFreshWindow = 45 * time.Second
+
+// CapabilityLabelReason decides whether a missing capability label on a
+// bound worker is genuinely withdrawn, provable drift, or unknown. hostStale
+// applies the 45 s telemetry freshness rule; onlineSince is when the worker
+// last transitioned to online; lastPoll is the last successful runner poll
+// of the scope (zero when never polled).
+func CapabilityLabelReason(host Host, hostStale bool, onlineSince, lastPoll, now time.Time) string {
+	if hostStale || host.Received.IsZero() || host.Power == nil || host.Power.AC == nil {
+		return "host telemetry stale or missing"
+	}
+	if host.Drained != nil && *host.Drained {
+		return "withdrawn"
+	}
+	if host.Worker != nil && host.Worker.PauseUntil != nil && host.Worker.PauseUntil.After(now) {
+		return "withdrawn"
+	}
+	if !*host.Power.AC {
+		return "withdrawn"
+	}
+	if host.Worker == nil {
+		return "no worker telemetry"
+	}
+	switch host.Worker.State {
+	case "paused", "draining-paused", "draining-battery":
+		return "withdrawn"
+	case "online":
+		if onlineSince.IsZero() {
+			return "online transition untracked"
+		}
+		if !lastPoll.IsZero() && onlineSince.After(lastPoll) {
+			return "poll older than online transition"
+		}
+		if !lastPoll.IsZero() && host.Received.Before(lastPoll.Add(CapabilityDriftMargin)) {
+			return "telemetry older than runner poll"
+		}
+		return "drift"
+	case "starting", "checking-eligibility", "offline-error", "unknown-power":
+		return "worker state " + host.Worker.State
+	case "eligible":
+		return "listener not started"
+	}
+	return "worker state " + host.Worker.State
 }
 
 func (s *State) Snapshot() View {

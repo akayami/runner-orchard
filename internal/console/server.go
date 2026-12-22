@@ -23,15 +23,16 @@ import (
 var assets embed.FS
 
 type Config struct {
-	Listen         string          `json:"listen"`
-	AllowedHosts   []string        `json:"allowed_hosts"`
-	Scopes         []string        `json:"scopes"`
-	Repositories   []string        `json:"repositories"`
-	TokenFile      string          `json:"token_file"`
-	PollSeconds    int             `json:"poll_seconds"`
-	Provisioning   Provisioning    `json:"provisioning"`
-	MacWorkers     []WorkerBinding `json:"mac_workers,omitempty"`
-	WindowsWorkers []WorkerBinding `json:"windows_workers,omitempty"`
+	Listen         string                 `json:"listen"`
+	AllowedHosts   []string               `json:"allowed_hosts"`
+	Scopes         []string               `json:"scopes"`
+	Repositories   []string               `json:"repositories"`
+	TokenFile      string                 `json:"token_file"`
+	PollSeconds    int                    `json:"poll_seconds"`
+	Provisioning   Provisioning           `json:"provisioning"`
+	Runners        []fleet.DeclaredRunner `json:"runners,omitempty"`
+	MacWorkers     []WorkerBinding        `json:"mac_workers,omitempty"`
+	WindowsWorkers []WorkerBinding        `json:"windows_workers,omitempty"`
 }
 
 func (c Config) Validate() error {
@@ -60,6 +61,9 @@ func (c Config) Validate() error {
 	if err := validateWorkerBindings(append(append([]WorkerBinding{}, c.WindowsWorkers...), c.MacWorkers...)); err != nil {
 		return err
 	}
+	if err := fleet.ValidateDeclaredRunners(c.Runners, c.Scopes); err != nil {
+		return err
+	}
 	return c.Provisioning.validate()
 }
 func jsonResponse(w http.ResponseWriter, v any) {
@@ -75,7 +79,7 @@ type historyArgs struct {
 	Minutes int    `json:"minutes" jsonschema:"History window, 1 through 120 minutes"`
 }
 
-func NewMCP(state *fleet.State) *mcp.Server {
+func NewMCP(state *fleet.State, config Config) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "runner-orchard", Version: "0.1.0"}, nil)
 	add := func(name, description string, fn func() any) {
 		mcp.AddTool(server, &mcp.Tool{Name: name, Description: description, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error) {
@@ -91,6 +95,9 @@ func NewMCP(state *fleet.State) *mcp.Server {
 	add("get_fleet_health", "Show collection errors, source freshness and host counts. This is read-only.", func() any {
 		v := state.Snapshot()
 		return map[string]any{"sources": v.Sources, "hosts": len(v.Hosts), "runners": len(v.Runners), "time": v.Time}
+	})
+	add("get_runner_drift", "Compare the declared runner inventory with polled runners, read-only. Stale or unpolled scopes are unknown, not drift. drift:false is a clean result only when complete is true.", func() any {
+		return DriftReport(state, config)
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_host", Description: "Read one host by stable ID.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, args idArgs) (*mcp.CallToolResult, any, error) {
 		for _, h := range state.Snapshot().Hosts {
@@ -129,6 +136,7 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 	registerWorkerControl(mux, config.MacWorkers, provisioner, "mac")
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonResponse(w, map[string]string{"status": "ok"}) })
 	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { jsonResponse(w, state.Snapshot()) })
+	mux.HandleFunc("GET /api/drift", driftHandler(state, config))
 	mux.HandleFunc("GET /api/history/{id}", func(w http.ResponseWriter, r *http.Request) {
 		minutes := 120
 		if value := r.URL.Query().Get("minutes"); value != "" {
@@ -195,7 +203,7 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 			}
 		}
 	})
-	mcpServer := NewMCP(state)
+	mcpServer := NewMCP(state, config)
 	mux.Handle("/mcp", mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server { return mcpServer }, &mcp.StreamableHTTPOptions{Stateless: true}))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "GET" && r.Method != "HEAD" {

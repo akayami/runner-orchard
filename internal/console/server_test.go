@@ -46,7 +46,7 @@ func TestMCPRealClient(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
-	if err != nil || len(tools.Tools) != 7 {
+	if err != nil || len(tools.Tools) != 8 {
 		t.Fatal(tools, err)
 	}
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "list_hosts", Arguments: map[string]any{}})
@@ -56,6 +56,10 @@ func TestMCPRealClient(t *testing.T) {
 	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "get_host_history", Arguments: map[string]any{"id": "unknown", "minutes": 500}})
 	if err != nil || !result.IsError {
 		t.Fatal("invalid history accepted", result, err)
+	}
+	result, err = session.CallTool(ctx, &mcp.CallToolParams{Name: "get_runner_drift", Arguments: map[string]any{}})
+	if err != nil || result.IsError {
+		t.Fatal("drift tool failed", result, err)
 	}
 }
 func TestStaticAssets(t *testing.T) {

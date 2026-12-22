@@ -1,0 +1,25 @@
+{
+  "listen": "127.0.0.1:8787",
+  "allowed_hosts": ["localhost", "127.0.0.1"],
+  "scopes": ["orgs/example"],
+  "repositories": [],
+  "token_file": "",
+  "poll_seconds": 30,
+  "runners": [
+    {
+      "scope": "orgs/example",
+      "name": "mac-build-01",
+      "host": "mac-studio-a",
+      "account": "ci",
+      "service": "xcode-build",
+      "runner_group": "build",
+      "labels": ["apple-build", "ios"]
+    },
+    {
+      "scope": "orgs/example",
+      "name": "win-build-01",
+      "host": "win-box-a",
+      "labels": ["windows-build"]
+    }
+  ]
+}
