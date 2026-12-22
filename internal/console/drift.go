@@ -107,12 +107,12 @@ func DriftReport(state *fleet.State, config Config) map[string]any {
 		return fleet.CapabilityLabelReason(host, host.Stale, state.HostOnlineSince(r.HostID), lastPoll[scope], v.Time)
 	}
 	findings := fleet.Drift(fleet.DriftInput{Declared: config.Runners, Polled: v.Runners, Fresh: fresh, Groups: groups, Withdrawn: withdrawn, Capability: capability, CapabilityReason: reason})
-	// withdrawn, withdrawn_unknown and group_unknown findings are
-	// informational, not drift.
+	// withdrawn, ephemeral, withdrawn_unknown and group_unknown findings are
+	// informational, not drift; ephemeral counts towards neither counter.
 	driftCount, unknownCount := 0, 0
 	for _, f := range findings {
 		switch f.Kind {
-		case "withdrawn":
+		case "withdrawn", "ephemeral":
 		case "withdrawn_unknown", "group_unknown":
 			unknownCount++
 		default:

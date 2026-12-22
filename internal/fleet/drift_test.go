@@ -226,6 +226,34 @@ func TestRunnersRealShape(t *testing.T) {
 	}
 }
 
+func TestEphemeralUndeclared(t *testing.T) {
+	declared := []DeclaredRunner{{Scope: "orgs/example", Name: "mac-1", Host: "h", Labels: []string{"apple-build"}}}
+	polled := []Runner{
+		{Scope: "orgs/example", ID: 1, Name: "mac-1", Labels: []string{"apple-build"}},
+		{Scope: "orgs/example", ID: 2, Name: "a", Labels: nil},
+		{Scope: "orgs/example", ID: 3, Name: "b", Labels: []string{"self-hosted"}},
+		{Scope: "orgs/example", ID: 4, Name: "c", Labels: []string{"orchard-managed"}},
+		{Scope: "orgs/example", ID: 5, Name: "d", Labels: []string{"custom-lab"}},
+	}
+	findings := Drift(DriftInput{Declared: declared, Polled: polled, Fresh: map[string]bool{"orgs/example": true}})
+	want := map[string]string{"a": "ephemeral", "b": "undeclared", "c": "undeclared", "d": "undeclared"}
+	if len(findings) != len(want) {
+		t.Fatal("unexpected finding count:", findings)
+	}
+	for _, f := range findings {
+		if want[f.Runner] != f.Kind {
+			t.Fatalf("runner %s: got %s want %s", f.Runner, f.Kind, want[f.Runner])
+		}
+	}
+	// A declared runner with an empty label list still reports its missing
+	// labels as drift.
+	declared = []DeclaredRunner{{Scope: "orgs/example", Name: "mac-1", Host: "h", Labels: []string{"apple-build"}}}
+	polled = []Runner{{Scope: "orgs/example", ID: 1, Name: "mac-1", Labels: nil}}
+	if got := Drift(DriftInput{Declared: declared, Polled: polled, Fresh: map[string]bool{"orgs/example": true}}); len(got) != 1 || got[0].Kind != "labels" || len(got[0].Labels) != 1 {
+		t.Fatal("declared runner with no labels not drift:", got)
+	}
+}
+
 func TestGroupsSnapshotMembership(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

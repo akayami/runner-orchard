@@ -348,6 +348,42 @@ func TestDriftWindowsWithdrawn(t *testing.T) {
 	}
 }
 
+func TestDriftEphemeral(t *testing.T) {
+	config := driftConfig()
+	config.Runners = []fleet.DeclaredRunner{
+		{Scope: "orgs/example", Name: "mac-1", Host: "host-a", Labels: []string{"apple-build"}},
+	}
+	// An undeclared runner with no labels at all is ephemeral: it is listed
+	// but affects neither counter nor completeness.
+	s := fleet.New()
+	s.Update("orgs/example", []fleet.Runner{
+		{Scope: "orgs/example", ID: 1, Name: "mac-1", Labels: []string{"self-hosted", "apple-build"}},
+		{Scope: "orgs/example", ID: 2, Name: "tmp", Labels: nil},
+	}, nil, nil)
+	report := DriftReport(s, config)
+	findings := driftFindings(t, report)
+	if len(findings) != 1 || findings[0].Kind != "ephemeral" || findings[0].Runner != "tmp" {
+		t.Fatal("ephemeral runner not reported:", findings)
+	}
+	if report["drift"] != false || report["drift_count"] != 0 || report["unknown_count"] != 0 || report["complete"] != true {
+		t.Fatal("ephemeral counted:", report)
+	}
+	// An undeclared runner with only a default label stays undeclared drift.
+	s2 := fleet.New()
+	s2.Update("orgs/example", []fleet.Runner{
+		{Scope: "orgs/example", ID: 1, Name: "mac-1", Labels: []string{"self-hosted", "apple-build"}},
+		{Scope: "orgs/example", ID: 2, Name: "tmp", Labels: []string{"self-hosted"}},
+	}, nil, nil)
+	report = DriftReport(s2, config)
+	findings = driftFindings(t, report)
+	if len(findings) != 1 || findings[0].Kind != "undeclared" {
+		t.Fatal("default-only runner not undeclared:", findings)
+	}
+	if report["drift"] != true || report["drift_count"] != 1 || report["complete"] != true {
+		t.Fatal("undeclared drift miscounted:", report)
+	}
+}
+
 func TestGroupScopes(t *testing.T) {
 	config := Config{Scopes: []string{"orgs/example", "repos/example/app"}, Runners: []fleet.DeclaredRunner{
 		{Scope: "orgs/example", Name: "a", Host: "h", RunnerGroup: "build", Labels: []string{"x"}},

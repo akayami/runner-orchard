@@ -153,9 +153,16 @@ telemetry older than the runner poll) reports the informational
 `withdrawn_unknown` with a reason.
 
 The response includes top-level `drift` and `drift_count` (excluding
-`withdrawn`, `withdrawn_unknown` and `group_unknown`), plus `unknown_count`
-(unknown scopes plus `group_unknown` and `withdrawn_unknown` findings) and
-`complete`. `drift: false` is a clean result only when `complete` is true.
+`withdrawn`, `ephemeral`, `withdrawn_unknown` and `group_unknown`), plus
+`unknown_count` (unknown scopes plus `group_unknown` and `withdrawn_unknown`
+findings) and `complete`. `drift: false` is a clean result only when
+`complete` is true.
+
+An undeclared runner whose polled label list is completely empty is reported
+as `ephemeral` rather than `undeclared`: it is informational, counts towards
+neither `drift_count` nor `unknown_count`, and does not affect `complete`. An
+undeclared runner with any label, including only defaults such as
+`self-hosted` or `orchard-managed`, stays `undeclared` drift.
 
 ## Sleep, lid closure and restart
 

@@ -136,12 +136,12 @@ func ValidateDeclaredRunners(declared []DeclaredRunner, scopes []string) error {
 }
 
 // DriftFinding is one report-only difference between declaration and reality.
-// withdrawn, withdrawn_unknown and group_unknown are informational; they are
-// not drift.
+// withdrawn, withdrawn_unknown, group_unknown and ephemeral are
+// informational; they are not drift.
 type DriftFinding struct {
 	Scope  string   `json:"scope"`
 	Runner string   `json:"runner"`
-	Kind   string   `json:"kind"` // missing | undeclared | labels | group | withdrawn | withdrawn_unknown | group_unknown
+	Kind   string   `json:"kind"` // missing | undeclared | labels | group | withdrawn | withdrawn_unknown | group_unknown | ephemeral
 	Detail string   `json:"detail,omitempty"`
 	Reason string   `json:"reason,omitempty"`       // why an informational finding could not be resolved
 	Labels []string `json:"labels,omitempty"`       // declared labels not present
@@ -308,7 +308,14 @@ func Drift(in DriftInput) []DriftFinding {
 		}
 		for i, r := range list {
 			if !matched[i] {
-				findings = append(findings, DriftFinding{Scope: scope, Runner: r.Name, Kind: "undeclared"})
+				// An undeclared runner with no labels at all is likely
+				// ephemeral; any label, including only defaults, keeps it
+				// undeclared drift.
+				kind := "undeclared"
+				if len(r.Labels) == 0 {
+					kind = "ephemeral"
+				}
+				findings = append(findings, DriftFinding{Scope: scope, Runner: r.Name, Kind: kind})
 			}
 		}
 	}
