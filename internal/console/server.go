@@ -96,7 +96,7 @@ func NewMCP(state *fleet.State, config Config) *mcp.Server {
 		v := state.Snapshot()
 		return map[string]any{"sources": v.Sources, "hosts": len(v.Hosts), "runners": len(v.Runners), "time": v.Time}
 	})
-	add("get_runner_drift", "Compare the declared runner inventory with polled runners, read-only. Stale or unpolled scopes are unknown, not drift.", func() any {
+	add("get_runner_drift", "Compare the declared runner inventory with polled runners, read-only. Stale or unpolled scopes are unknown, not drift. drift:false is a clean result only when complete is true.", func() any {
 		return DriftReport(state, config)
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_host", Description: "Read one host by stable ID.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, args idArgs) (*mcp.CallToolResult, any, error) {

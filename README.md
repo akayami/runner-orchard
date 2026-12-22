@@ -114,26 +114,48 @@ The console can hold a declared runner inventory in its server config (`runners`
 see `config/server.inventory.example.json`). Each entry names a scope, runner
 name, host identifier and the function labels it must carry, with optional
 account, service and runner group. Declarations are validated strictly: the
-scope must be configured, labels must be non-empty custom labels (GitHub's
-default labels are rejected), and scope+name pairs must be unique.
+scope must exactly match a configured scope, labels must be non-empty custom
+labels (GitHub's default labels are rejected), and scope+name pairs must be
+unique. `orchard-managed` is a system label: it may be declared, is ignored
+in comparison, and never counts as a function label, so a declaration of
+`["orchard-managed"]` alone is rejected.
 
 `GET /api/drift` and the read-only MCP tool `get_runner_drift` compare the
 declaration with the last polled runners, per scope, and report differences:
 missing or undeclared runners, missing/extra custom labels, and runner group
 mismatches. This is report-only; the console never changes GitHub state to
 reconcile drift. Offline runners are not drift. Scopes whose data is stale,
-errored or never polled are reported as unknown, never as missing or clean.
+errored or never polled are reported as unknown, never as missing or clean;
+for drift only, a runner source is fresh up to the larger of 90 seconds and
+three poll cycles (the web UI keeps its fixed 90-second staleness).
+
 Runner groups are fetched in the background poll loop on their own slower
 schedule (every 5 minutes), only for org scopes that declare a runner group;
-drift requests never call GitHub. A group snapshot expires after 11 minutes, or
-as soon as a refresh fails, until the next successful refresh. If the snapshot is
-missing or stale, or the runner's group id is absent or unmapped, the finding
-is `group_unknown` (informational, not drift). If a fresh listing maps the
-runner's group id to a different name than declared, that is `group` drift.
+drift requests never call GitHub. The runner list carries no group, so
+membership is read from each group's runner list. This needs a token with
+permission to read organization runner groups; without it the snapshot stays
+unknown and the report shows `group_unknown` with `complete: false`. A group
+snapshot expires after 11 minutes, or as soon as a refresh fails, until the
+next successful refresh. If the snapshot is missing or stale, or the runner is
+in no fetched group, the finding is `group_unknown` (informational, not
+drift). If a fresh snapshot places the runner in a group with a different
+name than declared, that is `group` drift.
+
 A missing `apple-build`/`windows-build` label on a runner bound in
-`mac_workers` or `windows_workers` is reported as `withdrawn` (also
-informational). The response includes a top-level `drift` boolean and
-`drift_count` that exclude `withdrawn` and `group_unknown` findings.
+`mac_workers` or `windows_workers` is decided from the host's telemetry:
+fresh telemetry showing paused, drained, draining or battery reports
+`withdrawn`; fresh telemetry showing the worker continuously online since
+before the last successful runner poll of the scope, with the latest online
+report received at least 5 seconds after that poll, reports `labels` drift;
+everything else (no host, stale telemetry, no worker, listener not started,
+starting, checking, unknown-power, a poll older than the online transition, or
+telemetry older than the runner poll) reports the informational
+`withdrawn_unknown` with a reason.
+
+The response includes top-level `drift` and `drift_count` (excluding
+`withdrawn`, `withdrawn_unknown` and `group_unknown`), plus `unknown_count`
+(unknown scopes plus `group_unknown` and `withdrawn_unknown` findings) and
+`complete`. `drift: false` is a clean result only when `complete` is true.
 
 ## Sleep, lid closure and restart
 

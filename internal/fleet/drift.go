@@ -34,8 +34,9 @@ var (
 
 // Group refresh schedule for background drift snapshots. Refresh runs on
 // GroupRefresh; a snapshot stays usable until GroupMaxAge, which is longer
-// than one refresh interval so a single failed refresh does not immediately
-// blank the data.
+// than one refresh interval. Any failed refresh marks the snapshot not fresh
+// at once (the last names are kept), so a transient error yields
+// group_unknown until the next successful refresh.
 const (
 	GroupRefresh = 5 * time.Minute
 	GroupMaxAge  = 11 * time.Minute
@@ -59,11 +60,20 @@ func validGroupName(s string) bool {
 	return true
 }
 
-// defaultLabels are GitHub's automatic runner labels; they are never drift.
+// defaultLabels are GitHub's automatic runner labels; they are rejected in
+// declarations and ignored in comparison.
 var defaultLabels = []string{"self-hosted", "macos", "linux", "windows", "arm64", "x64", "x86", "arm"}
+
+// systemLabels are ignored in comparison but never count as function labels:
+// GitHub's defaults plus Orchard's own orchard-managed label.
+var systemLabels = append(append([]string{}, defaultLabels...), "orchard-managed")
 
 func isDefaultLabel(label string) bool {
 	return slices.ContainsFunc(defaultLabels, func(d string) bool { return strings.EqualFold(d, label) })
+}
+
+func isSystemLabel(label string) bool {
+	return slices.ContainsFunc(systemLabels, func(d string) bool { return strings.EqualFold(d, label) })
 }
 
 // ValidateDeclaredRunners strictly checks the declared inventory against the
@@ -103,11 +113,18 @@ func ValidateDeclaredRunners(declared []DeclaredRunner, scopes []string) error {
 			return errors.New("declared runner needs 1–32 labels")
 		}
 		labelSeen := map[string]bool{}
+		function := false
 		for _, l := range d.Labels {
 			if !declaredLabel.MatchString(l) || isDefaultLabel(l) || labelSeen[strings.ToLower(l)] {
 				return errors.New("invalid or duplicate declared label")
 			}
+			if !isSystemLabel(l) {
+				function = true
+			}
 			labelSeen[strings.ToLower(l)] = true
+		}
+		if !function {
+			return errors.New("declared runner needs at least one function label")
 		}
 		key := strings.ToLower(d.Scope + "#" + d.Name)
 		if seen[key] {
@@ -119,20 +136,22 @@ func ValidateDeclaredRunners(declared []DeclaredRunner, scopes []string) error {
 }
 
 // DriftFinding is one report-only difference between declaration and reality.
-// withdrawn and group_unknown are informational; they are not drift.
+// withdrawn, withdrawn_unknown and group_unknown are informational; they are
+// not drift.
 type DriftFinding struct {
 	Scope  string   `json:"scope"`
 	Runner string   `json:"runner"`
-	Kind   string   `json:"kind"` // missing | undeclared | labels | group | withdrawn | group_unknown
+	Kind   string   `json:"kind"` // missing | undeclared | labels | group | withdrawn | withdrawn_unknown | group_unknown
 	Detail string   `json:"detail,omitempty"`
+	Reason string   `json:"reason,omitempty"`       // why an informational finding could not be resolved
 	Labels []string `json:"labels,omitempty"`       // declared labels not present
 	Extra  []string `json:"extra_labels,omitempty"` // custom labels present but not declared
 }
 
 // GroupSource is one scope's runner-group snapshot and whether it is fresh.
 type GroupSource struct {
-	Fresh bool
-	Names map[int64]string
+	Fresh    bool
+	Snapshot GroupSnapshot
 }
 
 // DriftInput carries everything the pure comparison needs.
@@ -151,6 +170,17 @@ type DriftInput struct {
 	// battery or sibling host-lock holds); today the console marks the
 	// capability label of bound mac/windows workers.
 	Withdrawn map[string]map[string]bool
+	// Capability returns the function labels a runner is expected to carry
+	// for withdrawal handling (for example apple-build or windows-build).
+	Capability func(scope string, runner Runner) []string
+	// CapabilityReason decides whether a missing capability label is
+	// genuinely withdrawn, or cannot be proven either way. It returns
+	// "withdrawn" when the associated host's fresh telemetry shows the
+	// worker paused, drained, draining or on battery; "drift" when fresh
+	// telemetry shows the worker continuously online since before the last
+	// successful runner poll of the scope; and otherwise a short reason why
+	// the state is unknown.
+	CapabilityReason func(scope string, runner Runner, label string) string
 }
 
 func withdrawnKey(scope string, id int64) string {
@@ -162,7 +192,7 @@ func compareLabels(declared, actual []string, withdrawn map[string]bool) (missin
 		return slices.ContainsFunc(list, func(s string) bool { return strings.EqualFold(s, label) })
 	}
 	for _, l := range declared {
-		if isDefaultLabel(l) || has(actual, l) {
+		if isSystemLabel(l) || has(actual, l) {
 			continue
 		}
 		if withdrawn[strings.ToLower(l)] {
@@ -172,7 +202,7 @@ func compareLabels(declared, actual []string, withdrawn map[string]bool) (missin
 		missing = append(missing, l)
 	}
 	for _, l := range actual {
-		if !isDefaultLabel(l) && !has(declared, l) {
+		if !isSystemLabel(l) && !has(declared, l) {
 			extra = append(extra, l)
 		}
 	}
@@ -217,9 +247,42 @@ func Drift(in DriftInput) []DriftFinding {
 			}
 			matched[match] = true
 			r := list[match]
-			missing, extra, gone := compareLabels(d.Labels, r.Labels, in.Withdrawn[withdrawnKey(scope, r.ID)])
+			// Capability labels of bound workers are decided by the host's
+			// telemetry via the callback, not by the static withdrawn map.
+			capability := map[string]bool{}
+			if in.Capability != nil {
+				for _, l := range in.Capability(scope, r) {
+					capability[strings.ToLower(l)] = true
+				}
+			}
+			static := in.Withdrawn[withdrawnKey(scope, r.ID)]
+			withdrawnMap := map[string]bool{}
+			for l := range static {
+				if !capability[strings.ToLower(l)] {
+					withdrawnMap[l] = true
+				}
+			}
+			missing, extra, gone := compareLabels(d.Labels, r.Labels, withdrawnMap)
 			if len(gone) > 0 {
 				findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "withdrawn", Labels: gone})
+			}
+			if in.Capability != nil && in.CapabilityReason != nil {
+				filtered := missing[:0]
+				for _, l := range missing {
+					if !capability[strings.ToLower(l)] {
+						filtered = append(filtered, l)
+						continue
+					}
+					switch reason := in.CapabilityReason(scope, r, l); reason {
+					case "withdrawn":
+						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "withdrawn", Labels: []string{l}})
+					case "drift":
+						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "labels", Labels: []string{l}})
+					default:
+						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "withdrawn_unknown", Labels: []string{l}, Reason: reason})
+					}
+				}
+				missing = filtered
 			}
 			if len(missing) > 0 || len(extra) > 0 {
 				findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "labels", Labels: missing, Extra: extra})
@@ -229,16 +292,14 @@ func Drift(in DriftInput) []DriftFinding {
 				switch {
 				case !src.Fresh:
 					findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "group_unknown", Detail: "group lookup failed or stale"})
-				case r.RunnerGroupID == 0:
-					findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "group_unknown", Detail: "runner has no runner group"})
 				default:
-					// A fresh listing that maps the runner's group id to a
-					// different name is drift even when the declared group is
-					// absent from the listing; only unmapped or missing ids
-					// are unknown.
-					got, ok := src.Names[r.RunnerGroupID]
+					// Membership comes from the group side: a runner in no
+					// fetched group is unknown, and a runner whose group maps
+					// to a different name is drift even when the declared
+					// group is absent from the listing.
+					got, ok := src.Snapshot.Members[r.ID]
 					if !ok {
-						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "group_unknown", Detail: "runner group id not mapped"})
+						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "group_unknown", Detail: "runner not in any fetched group"})
 					} else if !strings.EqualFold(got, d.RunnerGroup) {
 						findings = append(findings, DriftFinding{Scope: scope, Runner: d.Name, Kind: "group", Detail: fmt.Sprintf("expected %s, got %s", d.RunnerGroup, got)})
 					}

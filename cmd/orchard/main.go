@@ -117,7 +117,11 @@ func run() error {
 					if ctx.Err() != nil {
 						return
 					}
-					names, err := github.GroupsSnapshot(ctx, org)
+					// Bound the total time of one refresh; an overrun is
+					// recorded as an error and retried on the next tick.
+					fetchCtx, cancel := context.WithTimeout(ctx, fleet.GroupRefresh)
+					names, err := github.GroupsSnapshot(fetchCtx, org)
+					cancel()
 					state.UpdateGroups(scope, names, err)
 				}
 			}
