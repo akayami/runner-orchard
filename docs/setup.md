@@ -8,7 +8,8 @@ server on the Mac. Both produce an ordinary organization-scoped GitHub runner.
 ## Standalone
 
 The wizard asks for GitHub organization, unique name, restricted group, additional
-capability labels and Xcode path. It can create a new selected-private-repository
+capability labels and Xcode path. See [AGENTS.md](../AGENTS.md) for the
+runner-label rules that govern those capability labels. It can create a new selected-private-repository
 group when explicit repository names are provided. Existing group access is never
 silently widened. Registration uses the local gh identity; interactive setup can
 launch GitHub authentication. JSON mode requires authentication already present.
