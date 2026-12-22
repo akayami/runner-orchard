@@ -1,8 +1,10 @@
 # Containerised GitHub Actions runners for a Linux x64 host, two job slots.
 # Each slot is a runner container plus its own Docker-in-Docker sidecar, the
-# same shape as an Actions Runner Controller pod. Registration happens once per
-# slot with register.sh; only that runner's own credential is kept on the host
-# (state/<slot>, mode 0700, owned by uid 1001). Settings come from .env.
+# same shape as an Actions Runner Controller pod: the runner shares the
+# sidecar's network namespace, and a named volume gives both a shared
+# workspace. Registration happens once per slot with register.sh; only that
+# runner's own credential is kept on the host (state/<slot>, mode 0700, owned
+# by uid 1001). Settings come from .env.
 name: ${COMPOSE_PROJECT_NAME:-orchard-runners}
 
 x-dind: &dind
@@ -24,42 +26,72 @@ x-dind: &dind
     - --group=${DOCKER_GID:-123}
     - --bip=${DIND_BIP:-10.250.0.1/24}
     - --default-address-pool=base=${DIND_ADDRESS_POOL:-10.251.0.0/16},size=24
-  mem_limit: ${DIND_MEMORY:-4608m}
+  mem_limit: ${DIND_MEMORY:-3072m}
   cpus: ${DIND_CPUS:-3.5}
 
 x-runner: &runner
   image: ${RUNNER_IMAGE:-ghcr.io/actions/actions-runner:latest}
   restart: unless-stopped
-  entrypoint: ["/bin/bash", "/opt/orchard/entrypoint.sh"]
+  # A TERM to the main process must really end the container (the watchdog in
+  # ci/slot-entrypoint.sh relies on it after a dind restart).
+  init: true
+  entrypoint: ["/bin/bash", "/opt/orchard/slot-entrypoint.sh"]
   environment:
     DOCKER_HOST: unix:///var/run/docker.sock
-    ACTIONS_RUNNER_HOOK_JOB_STARTED: /opt/orchard/job-started.sh
+    ACTIONS_RUNNER_HOOK_JOB_STARTED: /opt/orchard/slot-job-started.sh
     ACTIONS_RUNNER_HOOK_JOB_COMPLETED: /opt/orchard/job-completed.sh
     # Optional host lock shared with other slots (see ci/job-started.sh).
     ORCHARD_HOST_LOCK: ${ORCHARD_HOST_LOCK:-}
     ORCHARD_HOST_LOCK_MODE: shared
-  mem_limit: ${RUNNER_MEMORY:-1536m}
+  mem_limit: ${RUNNER_MEMORY:-4096m}
   cpus: ${RUNNER_CPUS:-2}
 
 services:
   dind-1:
     <<: *dind
-    volumes: ["sock-1:/var/run", "dind-1:/var/lib/docker"]
+    volumes: ["sock-1:/var/run", "dind-1:/var/lib/docker", "work-1:/home/runner/_work", "externals-1:/home/runner/externals"]
   runner-1:
     <<: *runner
-    depends_on: [dind-1]
-    volumes: ["sock-1:/var/run", "./state/runner-1:/state", "./ci:/opt/orchard:ro", "./locks:/locks"]
+    network_mode: "service:dind-1"
+    depends_on:
+      dind-1:
+        condition: service_started
+        restart: true
+    volumes:
+      - "sock-1:/var/run"
+      - "work-1:/home/runner/_work"
+      # The runner's own externals must stay a plain directory: self-update
+      # renames it, which fails on a mount point. The shared copy lives at
+      # /externals-share and ci/slot-prepare.sh keeps it in sync.
+      - "externals-1:/externals-share"
+      - "./state/runner-1:/state"
+      - "./ci:/opt/orchard:ro"
+      - "./locks:/locks"
 
   dind-2:
     <<: *dind
-    volumes: ["sock-2:/var/run", "dind-2:/var/lib/docker"]
+    volumes: ["sock-2:/var/run", "dind-2:/var/lib/docker", "work-2:/home/runner/_work", "externals-2:/home/runner/externals"]
   runner-2:
     <<: *runner
-    depends_on: [dind-2]
-    volumes: ["sock-2:/var/run", "./state/runner-2:/state", "./ci:/opt/orchard:ro", "./locks:/locks"]
+    network_mode: "service:dind-2"
+    depends_on:
+      dind-2:
+        condition: service_started
+        restart: true
+    volumes:
+      - "sock-2:/var/run"
+      - "work-2:/home/runner/_work"
+      - "externals-2:/externals-share"
+      - "./state/runner-2:/state"
+      - "./ci:/opt/orchard:ro"
+      - "./locks:/locks"
 
 volumes:
   sock-1: {}
   dind-1: {}
+  work-1: {}
+  externals-1: {}
   sock-2: {}
   dind-2: {}
+  work-2: {}
+  externals-2: {}
