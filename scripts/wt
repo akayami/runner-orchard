@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Manage task worktrees in <project>/.wt/<slug>, next to the <project>/main checkout.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  scripts/wt add <slug> [branch] [--from <ref>]  Create .wt/<slug> on branch (default feat/<slug>), based on <ref> (default main)
+  scripts/wt rm <slug> [--delete-branch]          Remove a clean worktree; optionally delete its merged branch
+  scripts/wt ls                                   List worktrees
+EOF
+  exit "${1:-0}"
+}
+
+die() { echo "wt: $*" >&2; exit 1; }
+
+# The first entry of `git worktree list` is always the main checkout.
+main_dir=$(git worktree list --porcelain | sed -n '1s/^worktree //p')
+[[ -n $main_dir ]] || die "not inside a git repository"
+wt_root="$(dirname "$main_dir")/.wt"
+git_main=(git -C "$main_dir")
+
+valid_slug() { [[ $1 =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "invalid slug '$1' (use lowercase letters, digits, . _ -)"; }
+
+cmd=${1:-}; shift || true
+case $cmd in
+  add)
+    slug=; branch=; from=main
+    while (($#)); do
+      case $1 in
+        --from) [[ $# -ge 2 ]] || die "--from needs a ref"; from=$2; shift 2 ;;
+        -h|--help) usage ;;
+        -*) die "unknown option $1" ;;
+        *) if [[ -z $slug ]]; then slug=$1; elif [[ -z $branch ]]; then branch=$1; else usage 1; fi; shift ;;
+      esac
+    done
+    [[ -n $slug ]] || usage 1
+    valid_slug "$slug"
+    branch=${branch:-feat/$slug}
+    dir="$wt_root/$slug"
+    [[ ! -e $dir ]] || die "$dir already exists"
+    mkdir -p "$wt_root"
+    if "${git_main[@]}" show-ref --verify --quiet "refs/heads/$branch"; then
+      "${git_main[@]}" worktree add "$dir" "$branch"
+    else
+      "${git_main[@]}" worktree add -b "$branch" "$dir" "$from"
+    fi
+    echo "$dir"
+    ;;
+  rm)
+    slug=; delete_branch=0
+    while (($#)); do
+      case $1 in
+        --delete-branch) delete_branch=1; shift ;;
+        -h|--help) usage ;;
+        -*) die "unknown option $1" ;;
+        *) [[ -z $slug ]] || usage 1; slug=$1; shift ;;
+      esac
+    done
+    [[ -n $slug ]] || usage 1
+    valid_slug "$slug"
+    dir="$wt_root/$slug"
+    [[ -d $dir ]] || die "$dir does not exist"
+    branch=$(git -C "$dir" symbolic-ref --quiet --short HEAD || true)
+    # Refuses if the worktree has uncommitted or untracked changes.
+    "${git_main[@]}" worktree remove "$dir"
+    if ((delete_branch)) && [[ -n $branch ]]; then
+      # -d refuses unmerged branches.
+      "${git_main[@]}" branch -d "$branch"
+    fi
+    ;;
+  ls) "${git_main[@]}" worktree list ;;
+  -h|--help|help) usage ;;
+  *) usage 1 ;;
+esac
