@@ -1,1 +1,18 @@
-{"workers": []}
+{
+  "workers": [
+    {
+      "name": "dart",
+      "kind": "pi",
+      "model": "cql/Digby-Dart-1",
+      "thinking": "low",
+      "role": "Implementation worker. Bounded Go, Python, shell, web console, test and doc tasks, and read-only investigations. Work in the assigned worktree. Never install a root service or register a runner. Report changed files and test results."
+    },
+    {
+      "name": "sonnet",
+      "kind": "pi",
+      "model": "anthropic/claude-sonnet-5-6",
+      "thinking": "low",
+      "role": "Review and implementation worker. Code review (AGENTS.md and CONTRIBUTING.md rules, test coverage), runner registration, power management and security-sensitive code, and hard debugging. Work in the assigned worktree. Never install a root service or register a runner. Report changed files, test results, or findings with file and line references."
+    }
+  ]
+}
