@@ -108,6 +108,33 @@ automatic restart and lower scheduling priority; builds can still consume
 substantial CPU and memory, especially during simulator startup. Workflows should
 also bound compiler/test concurrency on machines used interactively.
 
+## Runner inventory and drift
+
+The console can hold a declared runner inventory in its server config (`runners`,
+see `config/server.inventory.example.json`). Each entry names a scope, runner
+name, host identifier and the function labels it must carry, with optional
+account, service and runner group. Declarations are validated strictly: the
+scope must be configured, labels must be non-empty custom labels (GitHub's
+default labels are rejected), and scope+name pairs must be unique.
+
+`GET /api/drift` and the read-only MCP tool `get_runner_drift` compare the
+declaration with the last polled runners, per scope, and report differences:
+missing or undeclared runners, missing/extra custom labels, and runner group
+mismatches. This is report-only; the console never changes GitHub state to
+reconcile drift. Offline runners are not drift. Scopes whose data is stale,
+errored or never polled are reported as unknown, never as missing or clean.
+Runner groups are fetched in the background poll loop on their own slower
+schedule (every 5 minutes), only for org scopes that declare a runner group;
+drift requests never call GitHub. A group snapshot expires after 11 minutes, or
+as soon as a refresh fails, until the next successful refresh. If the snapshot is
+missing or stale, or the runner's group id is absent or unmapped, the finding
+is `group_unknown` (informational, not drift). If a fresh listing maps the
+runner's group id to a different name than declared, that is `group` drift.
+A missing `apple-build`/`windows-build` label on a runner bound in
+`mac_workers` or `windows_workers` is reported as `withdrawn` (also
+informational). The response includes a top-level `drift` boolean and
+`drift_count` that exclude `withdrawn` and `group_unknown` findings.
+
 ## Sleep, lid closure and restart
 
 The optional root-owned native power service keeps the machine awake only while

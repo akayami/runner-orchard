@@ -94,6 +94,55 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	g.etags[path] = resp.Header.Get("ETag")
 	return nil
 }
+
+// GroupsSnapshot fetches runner groups for background drift checks. It does
+// not use the shared etag cache and never sets the shared rate-limit
+// backoff, so a 403/429 here cannot delay runner, job or worker-control
+// calls. It also avoids holding the shared mutex during the request.
+func (g *GitHub) GroupsSnapshot(ctx context.Context, org string) (map[int64]string, error) {
+	if !ValidScope("orgs/" + org) {
+		return nil, fmt.Errorf("invalid organization")
+	}
+	names := map[int64]string{}
+	for page := 1; page <= 20; page++ {
+		var result struct {
+			Groups []Group `json:"runner_groups"`
+		}
+		req, err := http.NewRequestWithContext(ctx, "GET", g.Base+fmt.Sprintf("/orgs/%s/actions/runner-groups?per_page=100&page=%d", org, page), nil)
+		if err != nil {
+			return nil, err
+		}
+		if token := g.Token(); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("User-Agent", version.UserAgent())
+		resp, err := g.Client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("GitHub request unavailable")
+		}
+		if resp.StatusCode != 200 {
+			resp.Body.Close()
+			return nil, fmt.Errorf("GitHub HTTP %d", resp.StatusCode)
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
+		resp.Body.Close()
+		if err != nil || len(data) > 4*1024*1024 {
+			return nil, fmt.Errorf("GitHub response too large or unreadable")
+		}
+		if err = json.Unmarshal(data, &result); err != nil {
+			return nil, fmt.Errorf("invalid GitHub response")
+		}
+		for _, group := range result.Groups {
+			names[group.ID] = group.Name
+		}
+		if len(result.Groups) < 100 {
+			return names, nil
+		}
+	}
+	return nil, fmt.Errorf("group pagination limit exceeded")
+}
+
 func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 	if !ValidScope(scope) {
 		return nil, fmt.Errorf("invalid GitHub scope")
@@ -103,12 +152,13 @@ func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 		var data struct {
 			Total   int `json:"total_count"`
 			Runners []struct {
-				ID     int64  `json:"id"`
-				Name   string `json:"name"`
-				OS     string `json:"os"`
-				Status string `json:"status"`
-				Busy   bool   `json:"busy"`
-				Labels []struct {
+				ID            int64  `json:"id"`
+				Name          string `json:"name"`
+				OS            string `json:"os"`
+				Status        string `json:"status"`
+				Busy          bool   `json:"busy"`
+				RunnerGroupID int64  `json:"runner_group_id"`
+				Labels        []struct {
 					Name string `json:"name"`
 				} `json:"labels"`
 			} `json:"runners"`
@@ -121,7 +171,7 @@ func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 			for _, l := range r.Labels {
 				labels = append(labels, l.Name)
 			}
-			out = append(out, Runner{Scope: scope, ID: r.ID, Name: r.Name, OS: r.OS, Status: r.Status, Busy: r.Busy, Labels: labels})
+			out = append(out, Runner{Scope: scope, ID: r.ID, Name: r.Name, OS: r.OS, Status: r.Status, Busy: r.Busy, Labels: labels, RunnerGroupID: r.RunnerGroupID})
 		}
 		if len(data.Runners) < 100 || len(out) >= data.Total {
 			return out, nil

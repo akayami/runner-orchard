@@ -84,15 +84,16 @@ type Point struct {
 	Disk   *Disk     `json:"disk,omitempty"`
 }
 type Runner struct {
-	Availability string   `json:"availability,omitempty"`
-	Scope        string   `json:"scope"`
-	ID           int64    `json:"id"`
-	Name         string   `json:"name"`
-	OS           string   `json:"os"`
-	Status       string   `json:"status"`
-	Busy         bool     `json:"busy"`
-	Labels       []string `json:"labels"`
-	HostID       string   `json:"host_id,omitempty"`
+	Availability  string   `json:"availability,omitempty"`
+	Scope         string   `json:"scope"`
+	ID            int64    `json:"id"`
+	Name          string   `json:"name"`
+	OS            string   `json:"os"`
+	Status        string   `json:"status"`
+	Busy          bool     `json:"busy"`
+	Labels        []string `json:"labels"`
+	HostID        string   `json:"host_id,omitempty"`
+	RunnerGroupID int64    `json:"runner_group_id,omitempty"`
 }
 type Job struct {
 	ID         int64  `json:"id"`
@@ -120,18 +121,20 @@ type View struct {
 	Sources        map[string]Source `json:"sources"`
 }
 type State struct {
-	mu       sync.RWMutex
-	hosts    map[string]Host
-	history  map[string][]Point
-	runners  map[string][]Runner
-	jobs     map[string][]Job
-	sources  map[string]Source
-	now      func() time.Time
-	maxHosts int
+	mu           sync.RWMutex
+	hosts        map[string]Host
+	history      map[string][]Point
+	runners      map[string][]Runner
+	jobs         map[string][]Job
+	sources      map[string]Source
+	groups       map[string]map[int64]string
+	groupSources map[string]Source
+	now          func() time.Time
+	maxHosts     int
 }
 
 func New() *State {
-	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, now: time.Now, maxHosts: 128}
+	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, groups: map[string]map[int64]string{}, groupSources: map[string]Source{}, now: time.Now, maxHosts: 128}
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
@@ -217,6 +220,41 @@ func (s *State) Update(key string, runners []Runner, jobs []Job, err error) {
 	if jobs != nil {
 		s.jobs[key] = jobs
 	}
+}
+
+// UpdateGroups records a background runner-group snapshot for a scope.
+func (s *State) UpdateGroups(scope string, names map[int64]string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	old := s.groupSources[scope]
+	if err != nil {
+		old.Error = err.Error()
+		old.Stale = true
+		s.groupSources[scope] = old
+		return
+	}
+	now := s.now().UTC()
+	s.groupSources[scope] = Source{Updated: &now}
+	s.groups[scope] = names
+}
+
+// GroupSource returns the last group snapshot for a scope and its freshness.
+// A failed refresh keeps the last names but marks the snapshot not fresh.
+func (s *State) GroupSource(scope string) (map[int64]string, Source) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	names := s.groups[scope]
+	source := s.groupSources[scope]
+	source.Stale = source.Error != "" || source.Updated == nil || s.now().Sub(*source.Updated) > GroupMaxAge
+	return names, source
+}
+
+// SetClock replaces the state clock. Intended for tests that need to age
+// snapshots without waiting.
+func (s *State) SetClock(now func() time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
 }
 
 // availability describes admission separately from the runner's GitHub connection and job state.

@@ -107,6 +107,33 @@ func run() error {
 			}
 		}
 	}()
+	// Runner groups for declared inventories are fetched on their own slower
+	// schedule, separate from runner/job polling, so group failures (for
+	// example 403/429) never block or back off the main poll loop.
+	if groupScopes := c.GroupScopes(); len(groupScopes) > 0 {
+		go func() {
+			fetch := func() {
+				for org, scope := range groupScopes {
+					if ctx.Err() != nil {
+						return
+					}
+					names, err := github.GroupsSnapshot(ctx, org)
+					state.UpdateGroups(scope, names, err)
+				}
+			}
+			ticker := time.NewTicker(fleet.GroupRefresh)
+			defer ticker.Stop()
+			fetch()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					fetch()
+				}
+			}
+		}()
+	}
 	server := &http.Server{Addr: c.Listen, Handler: console.Handler(state, c, github), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	go func() {
 		<-ctx.Done()
