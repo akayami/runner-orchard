@@ -32,6 +32,27 @@ persistent rather than ephemeral, which is what keeps organisation credentials
 off the host; jobs from all repositories allowed in the runner group share the
 slot, as with any persistent self-hosted runner.
 
+Each slot shares one workspace volume (`work-N`) between the runner and its
+dind, and the runner shares the dind's network namespace, so published job
+ports answer on the runner's `127.0.0.1`. The runner's own `externals`
+directory is deliberately not a mount point (self-update renames it, which
+fails on a mount); instead `ci/slot-prepare.sh` copies it to the shared
+`externals-N` volume (mounted at `/externals-share` in the runner and at
+`/home/runner/externals` in the dind) whenever the runner's version changes.
+Because the workspace is shared and persistent, `slot-prepare.sh` also hands
+root-owned files left by job containers back to the runner user before each
+job. A watchdog in `ci/slot-entrypoint.sh` notices when a dind restart leaves
+the runner with a dead network namespace and restarts the runner container so
+it rejoins the new one; slots stay persistent across that, unlike a pod.
+
+Updating an existing installation (`docker compose up -d` after a pull) recreates
+both containers of a slot, so do it only while the slot is idle; the
+registrations in `state/` are kept. The workspace volume, including the `_tool`
+and `_actions` caches, survives. To reset it, remove the slot's containers and
+its `work-N` volume, then run `up -d` again. When updating from a kit without
+the shared workspace, also review `RUNNER_MEMORY` and `DIND_MEMORY` in `.env`:
+the defaults moved memory from the dind to the runner, where job steps run.
+
 Each slot's Docker-in-Docker uses its own address ranges (`DIND_BIP`,
 `DIND_ADDRESS_POOL`, defaults 10.250.0.1/24 and 10.251.0.0/16). Keep them clear
 of the host's Docker ranges: if the inner bridge reused 172.17.0.1 while the
