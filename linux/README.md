@@ -53,6 +53,12 @@ its `work-N` volume, then run `up -d` again. When updating from a kit without
 the shared workspace, also review `RUNNER_MEMORY` and `DIND_MEMORY` in `.env`:
 the defaults moved memory from the dind to the runner, where job steps run.
 
+With `ORCHARD_HOST_LOCK` set, build slots share a host-wide lock and an
+exclusive slot (`ORCHARD_HOST_LOCK_MODE=exclusive`) runs alone. The wait happens
+in the job-started hook, so it counts against the job's own time limit. The lock
+belongs to the job's worker process: when a job is cancelled, even while it
+waits, its lock process ends within seconds. `test_host_lock.sh` tests this.
+
 Each slot's Docker-in-Docker uses its own address ranges (`DIND_BIP`,
 `DIND_ADDRESS_POOL`, defaults 10.250.0.1/24 and 10.251.0.0/16). Keep them clear
 of the host's Docker ranges: if the inner bridge reused 172.17.0.1 while the
