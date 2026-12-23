@@ -12,7 +12,7 @@
 [[ -n ${ORCHARD_HOST_LOCK:-} ]] || exit 0
 mode=${ORCHARD_HOST_LOCK_MODE:-shared}
 flag=-s; [[ $mode == exclusive ]] && flag=-x
-wait=${ORCHARD_HOST_LOCK_WAIT:-5400}
+wait=${ORCHARD_HOST_LOCK_WAIT:-600}
 pidfile=/tmp/orchard-host-lock.pid
 # One state file per hook, so a leftover holder cannot answer for a later job.
 state=$(mktemp /tmp/orchard-host-lock.state.XXXXXX)
@@ -55,7 +55,7 @@ until [[ -s $state ]]; do
   sleep 2
 done
 if [[ $(cat "$state") != ok ]]; then
-  echo "host busy: no $mode host lock after ${wait}s" >&2
+  echo "::error title=Runner host busy::No $mode host lock after ${wait}s: another job is using this host. No step of this job ran. This is not a fault in the code; rerun the job."
   exit 1
 fi
 echo "host lock acquired ($mode)"
