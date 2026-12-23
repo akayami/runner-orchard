@@ -41,7 +41,7 @@ check "exclusive holder" "within 10 '[[ \$(rc e) == 0 ]]' && ! free -s"
 sleep 15
 check "lock is kept while the job runs" '! free -s'
 worker t shared 3
-check "timeout fails the job" "within 20 '[[ \$(rc t) == 1 ]]' && grep -q 'host busy' $dir/t.log"
+check "timeout fails the job" "within 20 '[[ \$(rc t) == 1 ]]' && grep -q '^::error title=Runner host busy::' $dir/t.log"
 kill -9 "$e"
 check "worker killed while holding exclusively: lock is released" "within 15 'free -s'"
 exit $failed

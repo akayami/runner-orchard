@@ -59,6 +59,32 @@ in the job-started hook, so it counts against the job's own time limit. The lock
 belongs to the job's worker process: when a job is cancelled, even while it
 waits, its lock process ends within seconds. `test_host_lock.sh` tests this.
 
+### Slots that cannot run together
+
+`slotctl.py` (Python 3.9 or later, run as root) keeps such slots from waiting:
+
+- **Slot gate** (`runner-orchard-slot-gate.service`): while the exclusive slot
+  runs a job, idle build slots go offline, so GitHub gives new jobs to other
+  runners; and the other way round. Build slots come first: the exclusive slot
+  is online only after all build slots have been idle for `idle_seconds`. Give
+  the exclusive runner `ORCHARD_RUN_ARGS=--once` and `restart: "no"`, so it ends
+  after each job and the gate decides when it returns. The runner images need
+  `pkill`.
+- **Lock watchdog** (`runner-orchard-lock-watchdog.timer`): every minute it looks
+  for processes that hold or wait for the lock without a running job, and ends
+  one it has seen for at least 45 seconds. What it cannot identify it only logs.
+
+If two jobs start at the same moment, the lock still decides. The second job
+waits up to `ORCHARD_HOST_LOCK_WAIT` (600 s) and then fails with a clear message.
+A small risk remains: a runner accepts a job a second or two before the gate can
+see it, and a slot taken offline in that moment cancels the job.
+
+Install `slotctl.py` next to `compose.yaml`, adapt `slots.example.json` as
+`/etc/runner-orchard/slots.json` and the paths in the units, and enable the
+service and the timer. `slotctl.py status` shows the slots. To update containers,
+run `slotctl.py drain`, wait until `slotctl.py idle` succeeds, stop the gate,
+update, start the gate, and run `slotctl.py resume`.
+
 Each slot's Docker-in-Docker uses its own address ranges (`DIND_BIP`,
 `DIND_ADDRESS_POOL`, defaults 10.250.0.1/24 and 10.251.0.0/16). Keep them clear
 of the host's Docker ranges: if the inner bridge reused 172.17.0.1 while the

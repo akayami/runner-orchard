@@ -1,0 +1,11 @@
+[Unit]
+Description=Runner Orchard host lock check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/orchard-runners/slotctl.py watchdog
+StateDirectory=runner-orchard-slots
+TimeoutStartSec=50
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=no

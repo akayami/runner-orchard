@@ -1,0 +1,6 @@
+{
+  "shared": ["orchard-runners-runner-1-1", "orchard-runners-runner-2-1"],
+  "exclusive": "emulator-runner-1",
+  "idle_seconds": 60,
+  "lock": "/opt/orchard-runners/locks/host.lock"
+}
