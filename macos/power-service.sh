@@ -25,7 +25,7 @@ case "$action" in
     [[ $uid -ge 501 ]] || { echo 'Use a standard CI login account, never root.' >&2; exit 1; }
     [[ -f "$source_binary" && ! -L "$source_binary" ]] || exit 1
     # The first install refuses to take ownership of an existing sleep override.
-    if [[ ! -f "$plist" ]] && /usr/sbin/ioreg -r -c IOPMrootDomain -d 1 | /usr/bin/grep -q '"SleepDisabled" = Yes'; then
+    if [[ ! -f "$plist" ]] && /usr/sbin/ioreg -r -c IOPMrootDomain -d 1 | /usr/bin/grep '"SleepDisabled" = Yes' >/dev/null; then
       echo 'An existing sleep override is active. Restore it before installing.' >&2
       exit 1
     fi

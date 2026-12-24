@@ -17,9 +17,10 @@ directories.
 
 # Testing
 
-Run Python tests from `macos/` and shellcheck on changed shell scripts; see
-[CONTRIBUTING.md](CONTRIBUTING.md). Never install a root service or register
-a runner as part of an automated test.
+Run the checks of `.github/workflows/pull-request.yml` before every push, except
+those that need Docker where it is not allowed; see
+[CONTRIBUTING.md](CONTRIBUTING.md). Merge only when the pull request checks pass.
+Never install a root service or register a runner as part of an automated test.
 
 # Runner labels
 
