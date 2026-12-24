@@ -29,6 +29,8 @@ the first free match. A tier with `overflow_delay_seconds` is skipped until the
 job has waited that long, but only while an earlier tier has a live matching slot
 that is merely busy. If no earlier tier can run the job, there is no delay.
 
+A slot that becomes free gets the next job from the list of the last poll at once.
+
 `exclusive` slots (an emulator on a small host) never share the host: they start
 only when every other slot of the host has been free for
 `exclusive_idle_seconds`, and nothing else starts while one is active.

@@ -133,6 +133,8 @@ type Dispatcher struct {
 	pollErrs map[string]string // repository -> last error
 	lastPoll time.Time
 	queued   int
+	waiting  []Job     // from the last poll, for slots that become free before the next
+	observed time.Time // database time at which that poll began
 }
 
 func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
@@ -236,11 +238,35 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 	if err := d.store.Seen(ctx, jobs); err != nil {
 		return err
 	}
-	made, err := d.store.Reserve(ctx, plan.Name, jobs, observed)
+	d.mu.Lock()
+	d.waiting, d.observed = jobs, observed
+	d.mu.Unlock()
+	return d.reserve(ctx, jobs, observed)
+}
+
+func (d *Dispatcher) reserve(ctx context.Context, jobs []Job, observed time.Time) error {
+	made, err := d.store.Reserve(ctx, d.config.Plan.Name, jobs, observed)
 	for _, m := range made {
 		log.Printf("dispatch %d: job %d (%s) to %s/%s", m.ID, m.JobID, m.Repository, m.Host, m.Slot)
 	}
 	return err
+}
+
+// refill gives a slot that just became free its next job without waiting for
+// GitHub. The list may be a little old: a job that has started since then costs
+// at worst one spare runner, which takes the next job or is removed.
+func (d *Dispatcher) refill(ctx context.Context) error {
+	now, err := d.store.Now(ctx)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	jobs, observed := d.waiting, d.observed
+	d.mu.Unlock()
+	if len(jobs) == 0 || now.Sub(observed) > time.Duration(d.config.PollSeconds)*time.Second+15*time.Second {
+		return nil
+	}
+	return d.reserve(ctx, jobs, observed)
 }
 
 // serves reports whether any slot of the plan can run the job.

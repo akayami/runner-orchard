@@ -705,3 +705,33 @@ func TestShortJobIsNotAFailure(t *testing.T) {
 	r.reconcile()
 	r.want("1:fast/one:done 2:fast/one:failed 3:fast/one:done")
 }
+
+func TestFreedSlotGetsTheNextJobAtOnce(t *testing.T) {
+	r := newRig(t)
+	r.online(free("one"), busy("two", 0, true))
+	r.queue(1, 2)
+	r.poll()
+	r.want("1:fast/one:reserved")
+	first := r.report(0, true, free("one"), busy("two", 0, true)).Start[0].Dispatch
+	r.online(busy("one", first, true), busy("two", 0, true))
+	// The slot is free again and no pod has polled GitHub since.
+	next := r.report(1, true, free("one"), busy("two", 0, true)).Start
+	if len(next) != 1 || next[0].Slot != "one" {
+		t.Fatal(next)
+	}
+	r.want("1:fast/one:done 2:fast/one:claimed")
+	// An old list is not used.
+	r.online(busy("one", next[0].Dispatch, true), free("two"))
+	r.queue(3)
+	r.poll()
+	r.want("1:fast/one:done 2:fast/one:running 3:fast/two:reserved")
+	for _, p := range r.pods {
+		p.waiting, p.observed = []Job{{ID: 9, Repository: "example/app", Labels: []string{"build"}, FirstSeen: time.Now()}}, time.Now().Add(-time.Hour)
+		if err := p.refill(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(r.states(), "9:") {
+		t.Fatal(r.states())
+	}
+}
