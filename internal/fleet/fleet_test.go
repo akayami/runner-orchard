@@ -13,11 +13,16 @@ func TestJobsAttemptAndRateLimit(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/example/app/actions/runs":
-			if r.URL.Query().Get("status") == "queued" {
-				fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
-				return
+			switch r.URL.Query().Get("status") {
+			case "in_progress":
+				fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":10,"run_attempt":2,"head_branch":"main"}]}`)
+			case "queued": // a long queue, a run seen before, and one with a running job
+				fmt.Fprint(w, `{"total_count":60,"workflow_runs":[{"id":10,"run_attempt":2,"head_branch":"main"},{"id":11,"run_attempt":1,"head_branch":"next"}]}`)
+			default:
+				t.Error("unexpected scan", r.URL)
 			}
-			fmt.Fprint(w, `{"total_count":1,"workflow_runs":[{"id":10,"run_attempt":2}]}`)
+		case "/repos/example/app/actions/runs/11/attempts/1/jobs":
+			fmt.Fprint(w, `{"total_count":1,"jobs":[{"id":30,"name":"Test","status":"in_progress","runner_id":8}]}`)
 		case "/repos/example/app/actions/runs/10/attempts/2/jobs":
 			fmt.Fprint(w, `{"total_count":2,"jobs":[{"id":20,"name":"Build","status":"in_progress","runner_id":7,"runner_name":"mac","html_url":"https://github.com/example/app/actions/runs/10","started_at":"2026-01-01T00:00:00Z"},{"id":21,"name":"Waiting","status":"queued","runner_id":0}]}`)
 		default:
@@ -29,7 +34,7 @@ func TestJobsAttemptAndRateLimit(t *testing.T) {
 	g := NewGitHub(func() string { return "" })
 	g.Base = server.URL
 	jobs, err := g.Jobs(context.Background(), "example/app")
-	if err != nil || len(jobs) != 2 || jobs[0].Attempt != 2 || jobs[1].RunnerID != 0 {
+	if err != nil || len(jobs) != 2 || jobs[0].Attempt != 2 || jobs[0].Branch != "main" || jobs[1].RunnerID != 8 || jobs[1].Branch != "next" {
 		t.Fatal(jobs, err)
 	}
 	if _, err = g.Runners(context.Background(), "orgs/example"); err == nil || time.Until(g.RetryAfter) < time.Minute {

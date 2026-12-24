@@ -228,7 +228,8 @@ class Gate:
 
     def status(self, drain):
         return {"time": time.time(), "drain": drain, "slots": {
-            name: {"state": self.states[name], "since": self.since[name], "wanted": self.wanted[name]}
+            name: {"state": self.states[name], "since": self.since[name], "wanted": self.wanted[name],
+                   "exclusive": name == self.exclusive}
             for name in self.states}}
 
     def release(self):

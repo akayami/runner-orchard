@@ -21,5 +21,8 @@
       "host": "win-box-a",
       "labels": ["windows-build"]
     }
+  ],
+  "runner_sets": [
+    {"scope": "orgs/example", "prefix": "cluster-linux-", "platform": "Linux x64", "host": "Example cluster"}
   ]
 }

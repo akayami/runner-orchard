@@ -163,6 +163,16 @@ class GateTest(unittest.TestCase):
         gate.release()
         self.assertEqual(self.docker.calls, [])
 
+    def test_status_marks_the_exclusive_slot(self):
+        gate = self.gate(a="idle", b="idle", x="stopped")
+        gate.step()
+        status = gate.status(False)
+        self.assertFalse(status["drain"])
+        self.assertTrue(status["slots"]["x"]["exclusive"])
+        self.assertFalse(status["slots"]["a"]["exclusive"])
+        self.assertFalse(status["slots"]["b"]["exclusive"])
+        self.assertEqual(status["slots"]["a"]["state"], "idle")
+
 
 class DockerStateTest(unittest.TestCase):
     def state(self, output, commands=()):

@@ -29,13 +29,16 @@ import (
 )
 
 type Config struct {
-	Endpoint      string               `json:"endpoint"`
-	Name          string               `json:"name"`
-	IDFile        string               `json:"id_file"`
-	RunnerDirs    []string             `json:"runner_dirs"`
-	PowerStatus   string               `json:"power_status"`
-	SlotsStateDir string               `json:"slots_state_dir,omitempty"`
-	WorkerStatus  func() worker.Status `json:"-"`
+	Endpoint      string   `json:"endpoint"`
+	Name          string   `json:"name"`
+	IDFile        string   `json:"id_file"`
+	RunnerDirs    []string `json:"runner_dirs"`
+	PowerStatus   string   `json:"power_status"`
+	SlotsStateDir string   `json:"slots_state_dir,omitempty"`
+	// SlotRunners maps a gate slot name to the runner directory of that
+	// slot; the collector adds the slot's runner reference to its report.
+	SlotRunners  map[string]string    `json:"slot_runners,omitempty"`
+	WorkerStatus func() worker.Status `json:"-"`
 }
 
 func expand(p string) string {
@@ -87,36 +90,47 @@ func readJSON(path string, out any) error {
 	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
 	return json.Unmarshal(data, out)
 }
+
+// readRunnerRef reads a runner directory's .runner file into a scope/id
+// reference. A missing or unreadable file simply means no reference.
+func readRunnerRef(dir string) (fleet.RunnerRef, bool) {
+	var r struct {
+		ID  int64  `json:"agentId"`
+		URL string `json:"gitHubUrl"`
+	}
+	if readJSON(filepath.Join(dir, ".runner"), &r) != nil {
+		return fleet.RunnerRef{}, false
+	}
+	u, e := url.Parse(r.URL)
+	if e != nil || u.Host != "github.com" {
+		return fleet.RunnerRef{}, false
+	}
+	path := strings.Trim(u.Path, "/")
+	scope := "orgs/" + path
+	if strings.Contains(path, "/") {
+		scope = "repos/" + path
+	}
+	if !fleet.ValidScope(scope) || r.ID <= 0 {
+		return fleet.RunnerRef{}, false
+	}
+	return fleet.RunnerRef{Scope: scope, ID: r.ID}, true
+}
+
 func runnerRefs(dirs []string) ([]fleet.RunnerRef, *bool) {
 	out := []fleet.RunnerRef{}
 	var drained *bool
 	for _, dir := range dirs {
-		dir = expand(dir)
-		var r struct {
-			ID  int64  `json:"agentId"`
-			URL string `json:"gitHubUrl"`
-		}
-		if readJSON(filepath.Join(dir, ".runner"), &r) != nil {
+		ref, ok := readRunnerRef(expand(dir))
+		if !ok {
 			continue
 		}
-		u, e := url.Parse(r.URL)
-		if e != nil || u.Host != "github.com" {
-			continue
+		out = append(out, ref)
+		if drained == nil {
+			v := false
+			drained = &v
 		}
-		path := strings.Trim(u.Path, "/")
-		scope := "orgs/" + path
-		if strings.Contains(path, "/") {
-			scope = "repos/" + path
-		}
-		if fleet.ValidScope(scope) && r.ID > 0 {
-			out = append(out, fleet.RunnerRef{Scope: scope, ID: r.ID})
-			if drained == nil {
-				v := false
-				drained = &v
-			}
-			if _, err := os.Stat(filepath.Join(dir, ".drained")); err == nil {
-				*drained = true
-			}
+		if _, err := os.Stat(filepath.Join(expand(dir), ".drained")); err == nil {
+			*drained = true
 		}
 	}
 	return out, drained
@@ -234,7 +248,7 @@ const (
 // slotsReport reads the state files written by linux/slotctl.py. A missing,
 // malformed, implausible or outdated file makes that source unavailable, never
 // healthy, and never fails the rest of the report.
-func slotsReport(dir string, now time.Time) *fleet.SlotsReport {
+func slotsReport(dir string, slotRunners map[string]string, now time.Time) *fleet.SlotsReport {
 	age := func(unix float64) float64 {
 		return max(0, float64(now.UnixMilli())/1000-unix)
 	}
@@ -242,15 +256,22 @@ func slotsReport(dir string, now time.Time) *fleet.SlotsReport {
 	var gate struct {
 		Time  float64 `json:"time"`
 		Slots map[string]struct {
-			State  string  `json:"state"`
-			Since  float64 `json:"since"`
-			Wanted string  `json:"wanted"` // null: the gate leaves the slot alone
+			State     string  `json:"state"`
+			Since     float64 `json:"since"`
+			Wanted    string  `json:"wanted"` // null: the gate leaves the slot alone
+			Exclusive bool    `json:"exclusive"`
 		} `json:"slots"`
 	}
 	if readJSON(filepath.Join(dir, "gate.json"), &gate) == nil && len(gate.Slots) > 0 && age(gate.Time) <= gateMaxAge.Seconds() {
 		source := &fleet.SlotSource{Available: true, AgeSeconds: age(gate.Time), Slots: map[string]fleet.SlotState{}}
 		for name, slot := range gate.Slots {
-			source.Slots[name] = fleet.SlotState{State: slot.State, Wanted: slot.Wanted, Seconds: age(slot.Since)}
+			state := fleet.SlotState{State: slot.State, Wanted: slot.Wanted, Seconds: age(slot.Since), Exclusive: slot.Exclusive}
+			if dir, ok := slotRunners[name]; ok {
+				if ref, ok := readRunnerRef(expand(dir)); ok {
+					state.Runner = &ref
+				}
+			}
+			source.Slots[name] = state
 		}
 		if (&fleet.SlotsReport{Gate: source}).Validate() == nil {
 			out.Gate = source
@@ -380,7 +401,7 @@ func Run(ctx context.Context, c Config) error {
 			r.Uptime, _ = host.UptimeWithContext(ctx)
 			r.Power = power(ctx, c.PowerStatus)
 			if c.SlotsStateDir != "" {
-				r.Slots = slotsReport(c.SlotsStateDir, time.Now())
+				r.Slots = slotsReport(c.SlotsStateDir, c.SlotRunners, time.Now())
 			}
 			if c.WorkerStatus != nil {
 				status := c.WorkerStatus()

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +32,7 @@ type Config struct {
 	PollSeconds    int                    `json:"poll_seconds"`
 	Provisioning   Provisioning           `json:"provisioning"`
 	Runners        []fleet.DeclaredRunner `json:"runners,omitempty"`
+	RunnerSets     []RunnerSet            `json:"runner_sets,omitempty"`
 	MacWorkers     []WorkerBinding        `json:"mac_workers,omitempty"`
 	WindowsWorkers []WorkerBinding        `json:"windows_workers,omitempty"`
 }
@@ -64,7 +66,58 @@ func (c Config) Validate() error {
 	if err := fleet.ValidateDeclaredRunners(c.Runners, c.Scopes); err != nil {
 		return err
 	}
+	if err := validateRunnerSets(c.RunnerSets); err != nil {
+		return err
+	}
 	return c.Provisioning.validate()
+}
+
+// RunnerSet is a display-only hint for runners without labels: a runner whose
+// name starts with Prefix in Scope shows the set's platform and host. It is
+// never used for drift.
+type RunnerSet struct {
+	Scope    string `json:"scope"`
+	Prefix   string `json:"prefix"`
+	Platform string `json:"platform"`
+	Host     string `json:"host"`
+}
+
+var setField = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_. -]{0,63}$`)
+
+func validateRunnerSets(sets []RunnerSet) error {
+	if len(sets) > 32 {
+		return fmt.Errorf("too many runner sets")
+	}
+	seen := map[string]bool{}
+	for _, s := range sets {
+		if !fleet.ValidScope(s.Scope) || !safeName.MatchString(s.Prefix) || !setField.MatchString(s.Platform) || !setField.MatchString(s.Host) {
+			return fmt.Errorf("invalid runner set")
+		}
+		key := strings.ToLower(s.Scope + "/" + s.Prefix)
+		if seen[key] {
+			return fmt.Errorf("duplicate runner set")
+		}
+		seen[key] = true
+	}
+	return nil
+}
+
+// applyRunnerSets fills the display-only platform and host of label-less
+// runners that match a configured set.
+func applyRunnerSets(v *fleet.View, sets []RunnerSet) {
+	for i := range v.Runners {
+		r := &v.Runners[i]
+		if len(r.Labels) != 0 {
+			continue
+		}
+		for _, s := range sets {
+			if strings.EqualFold(r.Scope, s.Scope) && len(r.Name) >= len(s.Prefix) && strings.EqualFold(r.Name[:len(s.Prefix)], s.Prefix) {
+				r.Platform = s.Platform
+				r.SetHost = s.Host
+				break
+			}
+		}
+	}
 }
 func jsonResponse(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -88,10 +141,11 @@ func NewMCP(state *fleet.State, config Config) *mcp.Server {
 	}
 	add("list_runners", "List GitHub runners, explicit host associations and source freshness.", func() any {
 		v := state.Snapshot()
+		applyRunnerSets(&v, config.RunnerSets)
 		return map[string]any{"runners": v.Runners, "sources": v.Sources, "time": v.Time}
 	})
 	add("list_hosts", "List host telemetry; stale values are last-known, not live.", func() any { return state.Snapshot().Hosts })
-	add("list_active_jobs", "List queued and running jobs from configured repositories; unassigned jobs have no runner ID.", func() any { v := state.Snapshot(); return map[string]any{"jobs": v.Jobs, "sources": v.Sources} })
+	add("list_active_jobs", "List running jobs from configured repositories; unassigned jobs have no runner ID.", func() any { v := state.Snapshot(); return map[string]any{"jobs": v.Jobs, "sources": v.Sources} })
 	add("get_fleet_health", "Show collection errors, source freshness and host counts. This is read-only.", func() any {
 		v := state.Snapshot()
 		return map[string]any{"sources": v.Sources, "hosts": len(v.Hosts), "runners": len(v.Runners), "time": v.Time}
@@ -109,6 +163,7 @@ func NewMCP(state *fleet.State, config Config) *mcp.Server {
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "get_runner", Description: "Read one runner by scope#id, for example orgs/example#123.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, args idArgs) (*mcp.CallToolResult, any, error) {
 		v := state.Snapshot()
+		applyRunnerSets(&v, config.RunnerSets)
 		for _, r := range v.Runners {
 			if fmt.Sprintf("%s#%d", r.Scope, r.ID) == args.ID {
 				return nil, map[string]any{"runner": r, "sources": v.Sources}, nil
@@ -135,7 +190,11 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 	registerWorkerControl(mux, config.WindowsWorkers, provisioner, "windows")
 	registerWorkerControl(mux, config.MacWorkers, provisioner, "mac")
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonResponse(w, map[string]string{"status": "ok"}) })
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { jsonResponse(w, state.Snapshot()) })
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		v := state.Snapshot()
+		applyRunnerSets(&v, config.RunnerSets)
+		jsonResponse(w, v)
+	})
 	mux.HandleFunc("GET /api/drift", driftHandler(state, config))
 	mux.HandleFunc("GET /api/history/{id}", func(w http.ResponseWriter, r *http.Request) {
 		minutes := 120
