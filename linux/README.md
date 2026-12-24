@@ -140,9 +140,15 @@ Then write `/etc/runner-orchard/collector.json` (synthetic values):
   "endpoint": "https://orchard.example.internal/api/telemetry",
   "name": "linux-builder-1",
   "id_file": "/var/lib/runner-orchard/collector.id",
-  "runner_dirs": ["/opt/orchard-runners/state/runner-1", "/opt/orchard-runners/state/runner-2"]
+  "runner_dirs": ["/opt/orchard-runners/state/runner-1", "/opt/orchard-runners/state/runner-2"],
+  "slots_state_dir": "/var/lib/runner-orchard-slots"
 }
 ```
+
+`slots_state_dir` is optional: when set, the collector reads the gate and
+watchdog state files written by `slotctl.py` from that directory and adds them
+to its report (see `docs/console.md` for the metrics and the update order).
+Missing, malformed or outdated files are reported as unavailable, never as healthy.
 
 Install `runner-orchard-collector.service`, `runner-orchard-update.service` and
 `runner-orchard-update.timer` (it runs as a locked `ci-runner`

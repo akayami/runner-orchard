@@ -139,6 +139,19 @@ exported metrics outside the console. No extra Prometheus instance is installed.
 The console currently charts its in-memory buffer; use Grafana/Prometheus for
 durable history until the optional history-query adapter is implemented.
 
+When a host collector is configured with `slots_state_dir`, its reports carry
+an optional `slots` object (gate and watchdog state files written by
+`linux/slotctl.py`), and `GET /metrics` additionally exports
+`orchard_slot_state`, `orchard_slot_wanted_online`, `orchard_slot_state_seconds`,
+`orchard_lock_oldest_wait_seconds`, `orchard_lock_orphans`, `orchard_lock_unsure`,
+`orchard_slots_source_age_seconds` and `orchard_slots_source_up`. A missing,
+malformed or outdated state file (gate 60 s, watchdog 5 min) is reported as an
+unavailable source (`orchard_slots_source_up` 0) without values, never as
+healthy. `orchard_slot_wanted_online` is absent while the gate leaves a slot
+alone. Update in this order: console, collector binary, then `slots_state_dir`
+in the collector config. An older console rejects reports with `slots`, and an
+older collector does not start with the new key; remove it before a rollback.
+
 Config changes roll the pod through a checksum. Tokens referenced through an
 environment Secret need a restart on rotation; change rolloutNonce in Helm/GitOps
 configuration to trigger it. Run non-root with read-only root

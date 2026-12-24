@@ -29,12 +29,13 @@ import (
 )
 
 type Config struct {
-	Endpoint     string               `json:"endpoint"`
-	Name         string               `json:"name"`
-	IDFile       string               `json:"id_file"`
-	RunnerDirs   []string             `json:"runner_dirs"`
-	PowerStatus  string               `json:"power_status"`
-	WorkerStatus func() worker.Status `json:"-"`
+	Endpoint      string               `json:"endpoint"`
+	Name          string               `json:"name"`
+	IDFile        string               `json:"id_file"`
+	RunnerDirs    []string             `json:"runner_dirs"`
+	PowerStatus   string               `json:"power_status"`
+	SlotsStateDir string               `json:"slots_state_dir,omitempty"`
+	WorkerStatus  func() worker.Status `json:"-"`
 }
 
 func expand(p string) string {
@@ -223,6 +224,55 @@ func readTrimmed(path string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// Beyond these ages a state file no longer describes the host: its writer has
+// stopped. The gate writes every 2 seconds, the watchdog runs every minute.
+const (
+	gateMaxAge     = 60 * time.Second
+	watchdogMaxAge = 5 * time.Minute
+)
+
+// slotsReport reads the state files written by linux/slotctl.py. A missing,
+// malformed, implausible or outdated file makes that source unavailable, never
+// healthy, and never fails the rest of the report.
+func slotsReport(dir string, now time.Time) *fleet.SlotsReport {
+	age := func(unix float64) float64 {
+		return max(0, float64(now.UnixMilli())/1000-unix)
+	}
+	out := &fleet.SlotsReport{Gate: &fleet.SlotSource{}, Watchdog: &fleet.SlotSource{}}
+	var gate struct {
+		Time  float64 `json:"time"`
+		Slots map[string]struct {
+			State  string  `json:"state"`
+			Since  float64 `json:"since"`
+			Wanted string  `json:"wanted"` // null: the gate leaves the slot alone
+		} `json:"slots"`
+	}
+	if readJSON(filepath.Join(dir, "gate.json"), &gate) == nil && len(gate.Slots) > 0 && age(gate.Time) <= gateMaxAge.Seconds() {
+		source := &fleet.SlotSource{Available: true, AgeSeconds: age(gate.Time), Slots: map[string]fleet.SlotState{}}
+		for name, slot := range gate.Slots {
+			source.Slots[name] = fleet.SlotState{State: slot.State, Wanted: slot.Wanted, Seconds: age(slot.Since)}
+		}
+		if (&fleet.SlotsReport{Gate: source}).Validate() == nil {
+			out.Gate = source
+		}
+	}
+	var watchdog struct {
+		Time       float64            `json:"time"`
+		Waiting    int                `json:"waiting"`
+		Unsure     int                `json:"unsure"`
+		Orphans    map[string]float64 `json:"orphans"`
+		OldestWait float64            `json:"oldest_wait_seconds"`
+	}
+	if readJSON(filepath.Join(dir, "watchdog.json"), &watchdog) == nil && age(watchdog.Time) <= watchdogMaxAge.Seconds() {
+		source := &fleet.SlotSource{Available: true, AgeSeconds: age(watchdog.Time), Lock: &fleet.LockStats{
+			OldestWaitSeconds: watchdog.OldestWait, Waiting: watchdog.Waiting, Orphans: len(watchdog.Orphans), Unsure: watchdog.Unsure}}
+		if (&fleet.SlotsReport{Watchdog: source}).Validate() == nil {
+			out.Watchdog = source
+		}
+	}
+	return out
+}
+
 func diskPath(runnerDirs []string) string {
 	if runtime.GOOS != "windows" {
 		return "/"
@@ -329,6 +379,9 @@ func Run(ctx context.Context, c Config) error {
 			}
 			r.Uptime, _ = host.UptimeWithContext(ctx)
 			r.Power = power(ctx, c.PowerStatus)
+			if c.SlotsStateDir != "" {
+				r.Slots = slotsReport(c.SlotsStateDir, time.Now())
+			}
 			if c.WorkerStatus != nil {
 				status := c.WorkerStatus()
 				r.Worker = &status

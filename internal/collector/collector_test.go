@@ -3,7 +3,11 @@ package collector
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/akayami/runner-orchard/internal/fleet"
 )
 
 func TestIdentityAndNonSecretRegistration(t *testing.T) {
@@ -88,4 +92,60 @@ func sameBool(a, b *bool) bool {
 		return a == b
 	}
 	return *a == *b
+}
+
+func TestSlotsReport(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	read := func(gate, watchdog string) *fleet.SlotsReport {
+		t.Helper()
+		dir := t.TempDir()
+		for name, content := range map[string]string{"gate.json": gate, "watchdog.json": watchdog} {
+			if content == "" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := slotsReport(dir, now)
+		// Whatever the files contain, the console must accept the report.
+		report := fleet.Report{Schema: 1, ID: "host-1", Name: "Host", OS: "linux", Arch: "x64", Cores: 4, Slots: r}
+		if err := fleet.New().Ingest(report); err != nil {
+			t.Fatal("console rejects the report:", err)
+		}
+		return r
+	}
+	r := read(`{"time":1799999998.5,"drain":false,"slots":{`+
+		`"builder-1":{"state":"busy","since":1799999880.0,"wanted":"online"},`+
+		`"emulator-1":{"state":"stopped","since":1799999000.0,"wanted":null}}}`,
+		`{"time":1799999970.0,"live":1,"unsure":2,"waiting":3,"orphans":{"7:100":1,"8:200":2},"removed_total":4,"oldest_wait_seconds":900}`)
+	if !r.Gate.Available || r.Gate.AgeSeconds != 1.5 || len(r.Gate.Slots) != 2 ||
+		r.Gate.Slots["builder-1"] != (fleet.SlotState{State: "busy", Wanted: "online", Seconds: 120}) ||
+		r.Gate.Slots["emulator-1"] != (fleet.SlotState{State: "stopped", Seconds: 1000}) {
+		t.Fatal("gate:", r.Gate)
+	}
+	if !r.Watchdog.Available || r.Watchdog.AgeSeconds != 30 ||
+		*r.Watchdog.Lock != (fleet.LockStats{OldestWaitSeconds: 900, Waiting: 3, Orphans: 2, Unsure: 2}) {
+		t.Fatal("watchdog:", r.Watchdog)
+	}
+	slot := `{"state":"idle","since":1799999000,"wanted":"online"}`
+	for name, gate := range map[string]string{
+		"missing":       "",
+		"malformed":     "{not json",
+		"no time":       `{"slots":{"a":` + slot + `}}`,
+		"outdated":      `{"time":1799999930,"slots":{"a":` + slot + `}}`,
+		"no slots":      `{"time":1800000000,"slots":{}}`,
+		"unknown state": `{"time":1800000000,"slots":{"a":{"state":"new","since":1799999000}}}`,
+		"no since":      `{"time":1800000000,"slots":{"a":{"state":"idle"}}}`,
+		"bad name":      `{"time":1800000000,"slots":{"../a":` + slot + `}}`,
+		"too large":     `{"time":1800000000,"slots":{"a":` + slot + `},"x":"` + strings.Repeat("x", 17000) + `"}`,
+	} {
+		r := read(gate, "")
+		if r.Gate.Available || r.Gate.Slots != nil || r.Watchdog.Available {
+			t.Errorf("%s: reported as available: %+v", name, r.Gate)
+		}
+	}
+	if read("", `{"time":1799999600,"oldest_wait_seconds":0}`).Watchdog.Available {
+		t.Error("outdated watchdog reported as available")
+	}
 }
