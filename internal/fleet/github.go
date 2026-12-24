@@ -252,6 +252,7 @@ func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 				Busy   bool   `json:"busy"`
 				Labels []struct {
 					Name string `json:"name"`
+					Type string `json:"type"`
 				} `json:"labels"`
 			} `json:"runners"`
 		}
@@ -259,11 +260,15 @@ func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 			return nil, err
 		}
 		for _, r := range data.Runners {
-			labels := []string{}
+			// GitHub fixes all labels of a single-use (JIT) runner, also our own;
+			// on any other runner only its default labels are read-only.
+			labels, singleUse, fixed := []string{}, false, true
 			for _, l := range r.Labels {
 				labels = append(labels, l.Name)
+				fixed = fixed && l.Type == "read-only"
+				singleUse = singleUse || !isDefaultLabel(l.Name)
 			}
-			out = append(out, Runner{Scope: scope, ID: r.ID, Name: r.Name, OS: r.OS, Status: r.Status, Busy: r.Busy, Labels: labels})
+			out = append(out, Runner{Scope: scope, ID: r.ID, Name: r.Name, OS: r.OS, Status: r.Status, Busy: r.Busy, Labels: labels, SingleUse: singleUse && fixed})
 		}
 		if len(data.Runners) < 100 || len(out) >= data.Total {
 			return out, nil

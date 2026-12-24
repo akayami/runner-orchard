@@ -309,10 +309,10 @@ func Drift(in DriftInput) []DriftFinding {
 		for i, r := range list {
 			if !matched[i] {
 				// An undeclared runner with no labels at all is likely
-				// ephemeral; any label, including only defaults, keeps it
-				// undeclared drift.
+				// ephemeral, and so is a single-use (JIT) one; any other label,
+				// including only defaults, keeps it undeclared drift.
 				kind := "undeclared"
-				if len(r.Labels) == 0 {
+				if len(r.Labels) == 0 || r.SingleUse {
 					kind = "ephemeral"
 				}
 				findings = append(findings, DriftFinding{Scope: scope, Runner: r.Name, Kind: kind})
