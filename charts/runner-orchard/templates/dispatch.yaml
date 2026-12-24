@@ -1,0 +1,148 @@
+{{- with .Values.dispatch }}
+{{- if .enabled }}
+{{- $name := printf "%s-dispatch" $.Release.Name }}
+{{- $kube := .config.kubernetes }}
+# Separate from the console, which keeps its state in memory and has one replica.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+data:
+  dispatch.json: {{ .config | toJson | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {app.kubernetes.io/name: {{ $name }}}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $name }}}
+      annotations:
+        checksum/config: {{ .config | toJson | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ $name }}
+      # Only the Kubernetes launcher uses the API.
+      automountServiceAccountToken: {{ if $kube }}true{{ else }}false{{ end }}
+      terminationGracePeriodSeconds: 40
+      nodeSelector: {{ $.Values.nodeSelector | toJson }}
+      tolerations: {{ $.Values.tolerations | toJson }}
+      imagePullSecrets: {{ $.Values.imagePullSecrets | toJson }}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, fsGroup: 65532}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: {app.kubernetes.io/name: {{ $name }}}
+      containers:
+        - name: dispatch
+          {{- if $.Values.image.digest }}
+          image: {{ printf "%s@%s" $.Values.image.repository $.Values.image.digest | quote }}
+          {{- else }}
+          image: {{ printf "%s:%s" $.Values.image.repository ($.Values.image.tag | toString) | quote }}
+          {{- end }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: [dispatch, -config, /config/dispatch.json]
+          ports: [{name: http, containerPort: 8080}]
+          env:
+            - name: ORCHARD_POD_IP
+              valueFrom: {fieldRef: {fieldPath: status.podIP}}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef: {name: {{ required "dispatch.databaseSecret.name is required" .databaseSecret.name | quote }}, key: {{ .databaseSecret.key | quote }}}
+            {{- if .githubSecret.name }}
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ .githubSecret.name | quote }}, key: {{ .githubSecret.key | quote }}}
+            {{- end }}
+          resources: {{ .resources | toJson }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            {{- if .githubAppSecret }}
+            - {name: github-app, mountPath: /github-app, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        {{- if .githubAppSecret }}
+        - name: github-app
+          secret: {secretName: {{ .githubAppSecret | quote }}, defaultMode: 0440}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {app.kubernetes.io/name: {{ $name }}}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: {{ $name }}}
+  ports: [{name: http, port: 8080, targetPort: http}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+{{- if $kube }}
+---
+# Creating Jobs in this namespace means running any pod there: give it a
+# namespace that holds nothing but runners.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $kube.namespace }}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $kube.namespace }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}}
+subjects:
+  - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}
+{{- if $.Values.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $name }}
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  endpoints: [{port: http, path: /metrics, interval: 15s}]
+{{- end }}
+{{- end }}
+{{- end }}

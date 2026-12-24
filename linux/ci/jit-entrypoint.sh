@@ -1,0 +1,38 @@
+#!/bin/bash
+# Single-use runner: prepare the slot like slot-entrypoint.sh, take one JIT
+# configuration from stdin (never from a file or the container settings), run
+# one job, end. The host agent starts a fresh container for every job.
+set -euo pipefail
+cd /home/runner
+# Nothing before the read may consume stdin.
+/opt/orchard/slot-prepare.sh </dev/null || true
+for _ in $(seq 1 120); do docker info </dev/null >/dev/null 2>&1 && break; sleep 1; done
+/opt/orchard/job-completed.sh </dev/null
+if ! IFS= read -r -t 60 config || [ -z "$config" ]; then
+  echo 'no JIT configuration on stdin' >&2
+  exit 1
+fi
+export ACTIONS_RUNNER_INPUT_JITCONFIG="$config"
+unset config
+
+# Watchdog: a dind restart leaves this container without a network for good.
+# Without a job there is nothing to wait for, so end (no restart: the agent
+# makes a new container). A running job is left to finish or fail by itself.
+# $$ stays the runner's main process through the exec below.
+(
+  misses=0
+  while :; do
+    sleep 10
+    if awk '$2 == "00000000" {found=1} END {exit !found}' /proc/net/route 2>/dev/null; then
+      misses=0
+      continue
+    fi
+    misses=$((misses + 1))
+    [ "$misses" -lt 2 ] && continue
+    grep -qx Runner.Worker /proc/[0-9]*/comm 2>/dev/null && continue
+    kill -TERM $$ 2>/dev/null
+    exit 0
+  done
+) </dev/null &
+
+exec ./run.sh </dev/null

@@ -25,3 +25,14 @@ resources:
   limits: {cpu: 250m, memory: 128Mi}
 serviceMonitor:
   enabled: false
+# On-demand runners (docs/dispatch.md). Off by default.
+dispatch:
+  enabled: false
+  replicas: 2
+  config: {}  # the file described in docs/dispatch.md
+  databaseSecret: {name: "", key: uri}  # postgresql:// URL
+  githubSecret: {name: "", key: token}  # or githubAppSecret
+  githubAppSecret: ""  # mounted at /github-app for config.github_app.key_file
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}

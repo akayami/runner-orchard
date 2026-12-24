@@ -1,0 +1,30 @@
+# Install as /etc/systemd/system/runner-orchard-agent.service. Access to the
+# Docker socket is root-equivalent: use an account of its own, not the runner
+# uid 1001:
+#   useradd --system --user-group --no-create-home \
+#     --home-dir /nonexistent --shell /usr/bin/nologin orchard-agent
+[Unit]
+Description=Runner Orchard host agent
+Wants=network-online.target docker.service
+After=network-online.target docker.service
+
+[Service]
+ExecStart=/usr/local/lib/runner-orchard/orchard agent -config /etc/runner-orchard/agent.json
+User=orchard-agent
+Group=orchard-agent
+SupplementaryGroups=docker
+StateDirectory=runner-orchard-agent
+Environment=DOCKER_CONFIG=/var/lib/runner-orchard-agent
+# For a dispatcher certificate from a private CA; the agent then trusts only it.
+#Environment=SSL_CERT_FILE=/etc/runner-orchard/dispatch-ca.crt
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Stopping or restarting the agent never touches runner containers.
+KillMode=process
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

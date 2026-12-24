@@ -1,0 +1,477 @@
+package dispatch
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"sync"
+	"time"
+
+	"github.com/akayami/runner-orchard/internal/fleet"
+)
+
+type Config struct {
+	Listen       string   `json:"listen"`
+	AllowedHosts []string `json:"allowed_hosts"`
+	Organization string   `json:"organization"`
+	// Repositories whose queues are read.
+	Repositories        []string    `json:"repositories"`
+	PollSeconds         int         `json:"poll_seconds"`
+	ClaimTimeoutSeconds int         `json:"claim_timeout_seconds"`
+	App                 *App        `json:"github_app,omitempty"`
+	Kubernetes          *KubeConfig `json:"kubernetes,omitempty"`
+	Plan                Plan        `json:"plan"`
+}
+
+// App selects GitHub App credentials instead of GITHUB_TOKEN.
+type App struct {
+	ID             int64  `json:"app_id"`
+	InstallationID int64  `json:"installation_id"`
+	KeyFile        string `json:"key_file"`
+}
+
+type KubeConfig struct {
+	Namespace string          `json:"namespace"`
+	ClaimURL  string          `json:"claim_url"`
+	Template  json.RawMessage `json:"template"`
+	// StartTimeoutSeconds covers scheduling and image pulls.
+	StartTimeoutSeconds int `json:"start_timeout_seconds"`
+}
+
+func (c *Config) Validate() error {
+	if c.PollSeconds == 0 {
+		c.PollSeconds = 30
+	}
+	if c.ClaimTimeoutSeconds == 0 {
+		c.ClaimTimeoutSeconds = 120
+	}
+	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
+		return fmt.Errorf("listen must be host:port")
+	}
+	if len(c.AllowedHosts) == 0 {
+		return fmt.Errorf("allowed_hosts is required")
+	}
+	if !fleet.ValidScope("orgs/" + c.Organization) {
+		return fmt.Errorf("invalid organization")
+	}
+	if c.PollSeconds < 5 || c.PollSeconds > 300 || c.ClaimTimeoutSeconds < 30 || c.ClaimTimeoutSeconds > 3600 {
+		return fmt.Errorf("poll_seconds must be 5-300 and claim_timeout_seconds 30-3600")
+	}
+	if len(c.Repositories) == 0 || len(c.Repositories) > 32 {
+		return fmt.Errorf("1-32 repositories are required")
+	}
+	for _, r := range c.Repositories {
+		if !fleet.ValidScope("repos/" + r) {
+			return fmt.Errorf("invalid repository")
+		}
+	}
+	if c.App != nil && (c.App.ID <= 0 || c.App.InstallationID <= 0 || c.App.KeyFile == "") {
+		return fmt.Errorf("github_app needs app_id, installation_id and key_file")
+	}
+	if c.Plan.Name == "" {
+		c.Plan.Name = "default"
+	}
+	if err := c.Plan.Validate(); err != nil {
+		return err
+	}
+	kube := false
+	for _, h := range c.Plan.Hosts {
+		kube = kube || h.Kind == KindKubernetes
+	}
+	if kube != (c.Kubernetes != nil) {
+		return fmt.Errorf("kubernetes settings and a kubernetes host belong together")
+	}
+	if kube {
+		if c.Kubernetes.Namespace == "" || c.Kubernetes.ClaimURL == "" {
+			return fmt.Errorf("kubernetes needs namespace and claim_url")
+		}
+		if c.Kubernetes.StartTimeoutSeconds == 0 {
+			c.Kubernetes.StartTimeoutSeconds = 600
+		}
+		if c.Kubernetes.StartTimeoutSeconds < 30 || c.Kubernetes.StartTimeoutSeconds > 3600 {
+			return fmt.Errorf("start_timeout_seconds must be 30-3600")
+		}
+		return ValidateTemplate(c.Kubernetes.Template)
+	}
+	return nil
+}
+
+// GitHub is the part of the GitHub client the dispatcher uses.
+type GitHub interface {
+	Queue(ctx context.Context, repo string) (fleet.Queue, error)
+	Groups(ctx context.Context, org string) ([]fleet.Group, error)
+	JITConfig(ctx context.Context, org string, group int64, name string, labels []string) (int64, string, error)
+	FindRunner(ctx context.Context, org, name string) (int64, error)
+	RunnerExists(ctx context.Context, org string, id int64) (exists, busy bool, err error)
+	DeleteRunner(ctx context.Context, org string, id int64) error
+	Remaining() int
+}
+
+// Launcher starts runners in Kubernetes.
+type Launcher interface {
+	Start(ctx context.Context, dispatchID int64, runnerName, claimToken string) error
+	List(ctx context.Context) (map[int64]KubeJob, error)
+	Delete(ctx context.Context, name string) error
+}
+
+type Dispatcher struct {
+	config Config
+	store  *Store
+	github GitHub
+	kube   Launcher // nil without a kubernetes host
+	// Stopping ends long polls when the pod shuts down; set it before serving.
+	Stopping <-chan struct{}
+
+	mu       sync.Mutex
+	groups   map[string]int64
+	pollErrs map[string]string // repository -> last error
+	lastPoll time.Time
+	queued   int
+}
+
+func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
+	return &Dispatcher{config: config, store: store, github: github, kube: kube, groups: map[string]int64{}, pollErrs: map[string]string{}}
+}
+
+// Run polls and reconciles until ctx ends. Every pod runs it.
+func (d *Dispatcher) Run(ctx context.Context) {
+	go d.every(ctx, 5*time.Second, d.Reconcile)
+	go d.every(ctx, time.Hour, d.store.Prune)
+	interval := time.Duration(d.config.PollSeconds) * time.Second
+	for {
+		wait, err := d.store.PollTurn(ctx, d.config.Plan.Name, interval/2)
+		if err == nil && wait == 0 {
+			began := time.Now()
+			err = d.Poll(ctx)
+			wait = max(d.pace(interval)-time.Since(began), time.Second)
+		} else if err != nil {
+			wait = interval / 2
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("poll: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// pace slows polling down to leave some of the request budget for registering
+// and removing runners.
+func (d *Dispatcher) pace(interval time.Duration) time.Duration {
+	switch n := d.github.Remaining(); {
+	case n >= 0 && n < 500:
+		return max(interval, 2*time.Minute)
+	case n >= 0 && n < 1500:
+		return max(interval, time.Minute)
+	}
+	return interval
+}
+
+func (d *Dispatcher) every(ctx context.Context, interval time.Duration, f func(context.Context) error) {
+	for {
+		if err := f(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("reconcile: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+// Poll reads the queues once and reserves slots.
+func (d *Dispatcher) Poll(ctx context.Context) error {
+	observed, err := d.store.Now(ctx)
+	if err != nil {
+		return err
+	}
+	plan, err := d.store.Plan(ctx, d.config.Plan.Name)
+	if err != nil {
+		return err
+	}
+	jobs, ids, busy, complete := []Job{}, []int64{}, []int64{}, []string{}
+	errs := map[string]string{}
+	for _, repo := range d.config.Repositories {
+		q, err := d.github.Queue(ctx, repo)
+		if err != nil {
+			errs[repo] = err.Error()
+			continue
+		}
+		busy = append(busy, q.Busy...)
+		if q.Complete {
+			complete = append(complete, repo)
+		}
+		for _, j := range q.Jobs {
+			ids = append(ids, j.ID)
+			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels}
+			if plan.serves(job) {
+				jobs = append(jobs, job)
+			}
+		}
+	}
+	d.mu.Lock()
+	for repo, text := range errs {
+		if d.pollErrs[repo] != text {
+			log.Printf("queue of %s: %s", repo, text)
+		}
+	}
+	d.pollErrs, d.lastPoll, d.queued = errs, time.Now(), len(jobs)
+	d.mu.Unlock()
+	if err := d.store.RunnersBusy(ctx, busy); err != nil {
+		return err
+	}
+	if err := d.store.CancelVanished(ctx, complete, ids, observed); err != nil {
+		return err
+	}
+	if err := d.store.Seen(ctx, jobs); err != nil {
+		return err
+	}
+	made, err := d.store.Reserve(ctx, plan.Name, jobs, observed)
+	for _, m := range made {
+		log.Printf("dispatch %d: job %d (%s) to %s/%s", m.ID, m.JobID, m.Repository, m.Host, m.Slot)
+	}
+	return err
+}
+
+// serves reports whether any slot of the plan can run the job.
+func (p Plan) serves(j Job) bool {
+	for _, h := range p.Hosts {
+		for _, s := range h.Slots {
+			if s.Serves(j) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Reconcile moves dispatches on. Both pods may do the same step twice: GitHub
+// and Kubernetes calls are repeatable and each update checks the old state.
+func (d *Dispatcher) Reconcile(ctx context.Context) error {
+	return errors.Join(d.overdue(ctx), d.lost(ctx), d.leftover(ctx), d.kubernetes(ctx))
+}
+
+func (d *Dispatcher) overdue(ctx context.Context) error {
+	plan, err := d.store.Plan(ctx, d.config.Plan.Name)
+	if err != nil {
+		return err
+	}
+	slow, slowTimeout := []string{}, time.Duration(0)
+	if k := d.config.Kubernetes; k != nil {
+		slowTimeout = time.Duration(k.StartTimeoutSeconds) * time.Second
+		for _, h := range plan.Hosts {
+			if h.Kind == KindKubernetes {
+				slow = append(slow, h.Name)
+			}
+		}
+	}
+	list, err := d.store.Overdue(ctx, time.Duration(d.config.ClaimTimeoutSeconds)*time.Second, slowTimeout, slow)
+	for _, x := range list {
+		if x.State == Reserved {
+			err = errors.Join(err, d.store.End(ctx, x.ID, Reserved, Expired, "nobody collected it", false))
+			continue
+		}
+		busy, gone, e := d.removeRunner(ctx, x)
+		switch {
+		case e != nil:
+			err = errors.Join(err, e)
+		case busy:
+			err = errors.Join(err, d.store.RunnersBusy(ctx, []int64{x.RunnerID}))
+		case gone:
+			err = errors.Join(err, d.store.End(ctx, x.ID, Claimed, Expired, "the runner took no job in time", true))
+		}
+	}
+	return err
+}
+
+// removeRunner deletes a runner unless it has a job. A pod that died between
+// registering the runner and storing its id leaves only the name.
+func (d *Dispatcher) removeRunner(ctx context.Context, x Dispatch) (busy, gone bool, err error) {
+	id := x.RunnerID
+	if id == 0 {
+		if id, err = d.github.FindRunner(ctx, d.config.Organization, x.RunnerName); err != nil {
+			return false, false, err
+		}
+		if id == 0 {
+			return false, true, nil
+		}
+		if err = d.store.SetRunner(ctx, x.ID, id); err != nil {
+			return false, false, err
+		}
+	}
+	err = d.github.DeleteRunner(ctx, d.config.Organization, id)
+	if errors.Is(err, fleet.ErrRunnerBusy) {
+		return true, false, nil
+	}
+	return false, err == nil, err
+}
+
+// lost settles runners of hosts that no longer report. GitHub removes a
+// single-use runner by itself when its job ends.
+func (d *Dispatcher) lost(ctx context.Context) error {
+	list, err := d.store.Lost(ctx)
+	for _, x := range list {
+		exists, _, e := d.github.RunnerExists(ctx, d.config.Organization, x.RunnerID)
+		if e == nil && !exists {
+			e = d.store.End(ctx, x.ID, Running, Done, "the host stopped reporting", true)
+		}
+		err = errors.Join(err, e)
+	}
+	return err
+}
+
+func (d *Dispatcher) leftover(ctx context.Context) error {
+	list, err := d.store.Leftover(ctx)
+	for _, x := range list {
+		_, gone, e := d.removeRunner(ctx, x)
+		if e == nil && gone {
+			e = d.store.RunnerGone(ctx, x.ID)
+		}
+		err = errors.Join(err, e)
+	}
+	return err
+}
+
+func (d *Dispatcher) kubernetes(ctx context.Context) error {
+	if d.kube == nil {
+		return nil
+	}
+	plan, err := d.store.Plan(ctx, d.config.Plan.Name)
+	if err != nil {
+		return err
+	}
+	ours := map[string]bool{}
+	for _, h := range plan.Hosts {
+		ours[h.Name] = h.Kind == KindKubernetes
+	}
+	// The list of jobs is read after the dispatches: a dispatch that was claimed
+	// then has its Job in the list, unless the Job is really gone.
+	active, err := d.store.Active(ctx)
+	if err != nil {
+		return err
+	}
+	jobs, err := d.kube.List(ctx)
+	if err != nil {
+		return err
+	}
+	live := map[int64]bool{}
+	for _, x := range active {
+		live[x.ID] = true
+		if !ours[x.Host] {
+			continue
+		}
+		job, found := jobs[x.ID]
+		switch {
+		case x.State == Reserved && !found:
+			err = errors.Join(err, d.launch(ctx, x))
+		case x.State == Running && (!found || job.Finished):
+			err = errors.Join(err, d.store.End(ctx, x.ID, Running, Done, "", false))
+		case x.State != Running && found && job.Finished:
+			err = errors.Join(err, d.store.End(ctx, x.ID, x.State, Failed, "ended before a job was seen", false))
+		}
+	}
+	ended := []int64{}
+	for id, job := range jobs {
+		if !live[id] && !job.Finished {
+			ended = append(ended, id)
+		}
+	}
+	names, e := d.store.Removable(ctx, ended)
+	err = errors.Join(err, e)
+	for _, name := range names {
+		err = errors.Join(err, d.kube.Delete(ctx, name))
+	}
+	return err
+}
+
+func (d *Dispatcher) launch(ctx context.Context, x Dispatch) error {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return err
+	}
+	token := hex.EncodeToString(raw[:])
+	mine, err := d.store.SetToken(ctx, x.ID, Hash(token))
+	if err != nil || !mine {
+		return err
+	}
+	if err := d.kube.Start(ctx, x.ID, x.RunnerName, token); err != nil {
+		return errors.Join(err, d.store.End(ctx, x.ID, Reserved, Failed, "Kubernetes refused the job", false))
+	}
+	return nil
+}
+
+// Hash is how tokens are stored.
+func Hash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// order registers the runner of a claimed dispatch.
+func (d *Dispatcher) order(ctx context.Context, x Dispatch) (StartOrder, error) {
+	fail := func(reason string, err error) (StartOrder, error) {
+		return StartOrder{}, errors.Join(err, d.store.End(ctx, x.ID, Claimed, Failed, reason, false))
+	}
+	plan, err := d.store.Plan(ctx, d.config.Plan.Name)
+	if err != nil {
+		return fail("no plan", err)
+	}
+	var slot *Slot
+	for _, h := range plan.Hosts {
+		for i := range h.Slots {
+			if h.Name == x.Host && h.Slots[i].Name == x.Slot {
+				slot = &h.Slots[i]
+			}
+		}
+	}
+	if slot == nil {
+		return fail("the slot left the plan", nil)
+	}
+	group, err := d.group(ctx, slot.RunnerGroup)
+	if err != nil {
+		return fail("runner group not available", err)
+	}
+	id, config, err := d.github.JITConfig(ctx, d.config.Organization, group, x.RunnerName, slot.Labels)
+	if err != nil {
+		// The group may have been recreated with another id.
+		d.mu.Lock()
+		delete(d.groups, slot.RunnerGroup)
+		d.mu.Unlock()
+		return fail("GitHub did not register the runner", err)
+	}
+	if err := d.store.SetRunner(ctx, x.ID, id); err != nil {
+		return fail("could not store the runner", err)
+	}
+	return StartOrder{Dispatch: x.ID, Slot: x.Slot, RunnerName: x.RunnerName, JITConfig: config}, nil
+}
+
+func (d *Dispatcher) group(ctx context.Context, name string) (int64, error) {
+	d.mu.Lock()
+	id, ok := d.groups[name]
+	d.mu.Unlock()
+	if ok {
+		return id, nil
+	}
+	groups, err := d.github.Groups(ctx, d.config.Organization)
+	if err != nil {
+		return 0, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, g := range groups {
+		d.groups[g.Name] = g.ID
+	}
+	if id, ok = d.groups[name]; !ok {
+		return 0, fmt.Errorf("unknown runner group %q", name)
+	}
+	return id, nil
+}

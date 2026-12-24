@@ -22,17 +22,63 @@ type GitHub struct {
 	etags      map[string]string
 	cache      map[string][]byte
 	cacheBytes int
+	limits     sync.Mutex // guards the two below; mu is held during a request
 	RetryAfter time.Time
+	remaining  int // requests left in this window, from the last answer
+}
+
+// Remaining is the request budget GitHub last reported; -1 before any answer.
+func (g *GitHub) Remaining() int {
+	g.limits.Lock()
+	defer g.limits.Unlock()
+	return g.remaining
+}
+
+func (g *GitHub) blocked() error {
+	g.limits.Lock()
+	defer g.limits.Unlock()
+	if time.Now().Before(g.RetryAfter) {
+		return fmt.Errorf("GitHub rate limit backoff until %s", g.RetryAfter.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// noteLimits reads the request budget from an answer. A 403 without any sign of
+// a limit is a missing permission and must not stop the other requests.
+func (g *GitHub) noteLimits(resp *http.Response) {
+	g.limits.Lock()
+	defer g.limits.Unlock()
+	if n, e := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); e == nil {
+		g.remaining = n
+	}
+	if resp.StatusCode != 429 && resp.StatusCode != 403 {
+		return
+	}
+	delay := 60 * time.Second
+	limited := resp.StatusCode == 429
+	if sec, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil {
+		delay, limited = time.Duration(sec)*time.Second, true
+	}
+	if reset, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+		delay, limited = time.Until(time.Unix(reset, 0)), true
+	}
+	if !limited {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		limited = strings.Contains(strings.ToLower(string(text)), "rate limit")
+	}
+	if limited {
+		g.RetryAfter = time.Now().Add(min(max(delay, time.Minute), time.Hour))
+	}
 }
 
 func NewGitHub(token func() string) *GitHub {
-	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, etags: map[string]string{}, cache: map[string][]byte{}}
+	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, etags: map[string]string{}, cache: map[string][]byte{}, remaining: -1}
 }
 func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if time.Now().Before(g.RetryAfter) {
-		return fmt.Errorf("GitHub rate limit backoff until %s", g.RetryAfter.UTC().Format(time.RFC3339))
+	if err := g.blocked(); err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", g.Base+path, nil)
 	if err != nil {
@@ -51,27 +97,12 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 		return fmt.Errorf("GitHub request unavailable")
 	}
 	defer resp.Body.Close()
+	g.noteLimits(resp)
 	if resp.StatusCode == 304 {
 		if data, ok := g.cache[path]; ok {
 			return json.Unmarshal(data, out)
 		}
 		return fmt.Errorf("GitHub cache unavailable")
-	}
-	if resp.StatusCode == 429 || resp.StatusCode == 403 {
-		delay := 60 * time.Second
-		if sec, e := strconv.Atoi(resp.Header.Get("Retry-After")); e == nil {
-			delay = time.Duration(sec) * time.Second
-		}
-		if reset, e := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); e == nil && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-			delay = time.Until(time.Unix(reset, 0))
-		}
-		if delay < time.Minute {
-			delay = time.Minute
-		}
-		if delay > time.Hour {
-			delay = time.Hour
-		}
-		g.RetryAfter = time.Now().Add(delay)
 	}
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("GitHub HTTP %d for %s", resp.StatusCode, strings.Split(path, "?")[0])
@@ -105,10 +136,7 @@ func (g *GitHub) GroupsSnapshot(ctx context.Context, org string) (GroupSnapshot,
 	if !ValidScope("orgs/" + org) {
 		return GroupSnapshot{}, fmt.Errorf("invalid organization")
 	}
-	g.mu.Lock()
-	backoff := time.Now().Before(g.RetryAfter)
-	g.mu.Unlock()
-	if backoff {
+	if g.blocked() != nil {
 		return GroupSnapshot{}, fmt.Errorf("GitHub rate limit backoff active")
 	}
 	snapshot := GroupSnapshot{Names: map[int64]string{}, Members: map[int64]string{}}

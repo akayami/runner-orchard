@@ -99,6 +99,36 @@ To update the runner image: `sudo docker compose pull && sudo docker compose up 
 (do it while idle; a recreated slot drops a running job). To remove a slot,
 stop it and delete the runner in GitHub, then delete `state/<slot>`.
 
+## Single-use runners
+
+`orchard agent` starts one single-use (JIT) runner per queued job, on orders
+from the dispatcher (see `docs/dispatch.md`). No registration is stored on the
+host. `compose.jit.yaml` overrides `compose.yaml` (Docker Compose 2.24.4 or
+later).
+
+1. Set up the kit as above, but skip `register.sh`. When converting a host, wait
+   until the slots are idle, remove the runner containers and delete their
+   registrations in GitHub.
+2. Pull the runner image first (`sudo docker compose -f compose.yaml -f
+   compose.jit.yaml pull`): the agent gives a container creation 30 s, so it
+   cannot wait for a download. Repeat this to update the image. Then start only
+   the sidecars:
+   `sudo docker compose -f compose.yaml -f compose.jit.yaml up -d dind-1 dind-2`.
+   Never run `up` for the runner services; the agent creates them.
+3. Write `/etc/runner-orchard/agent.json` from `agent.example.json`. Container
+   names follow `COMPOSE_PROJECT_NAME`. Put the host's dispatch token in
+   `token_file`, readable only by `orchard-agent`; the plan holds its SHA-256.
+4. Install `runner-orchard-agent.service` and enable it. If a private CA issued the
+   dispatcher's certificate, put the CA certificate on the host and set
+   `SSL_CERT_FILE` in the unit; the system's trust store stays unchanged.
+
+`gate_file` is optional: JSON `{"time": <unix seconds>, "drain": false}` that
+your own gate rewrites every 2 s. When it is older than 10 s, unreadable or
+draining, the host takes no new jobs; running jobs finish. Do not put it in
+`/tmp` (the service has a private one). Restarting the agent does not touch
+containers. The JIT configuration reaches the runner only through the
+container's stdin.
+
 ## What the collector reports on Linux
 
 - CPU, peak CPU, memory, swap and free space on `/`, from kernel counters
