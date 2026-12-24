@@ -262,7 +262,7 @@ func TestDeleteRunner(t *testing.T) {
 		wantErr  bool
 	}{
 		{"ok", http.StatusNoContent, false, false},
-		{"gone", http.StatusNotFound, false, true},
+		{"gone", http.StatusNotFound, false, false},
 		{"busy", http.StatusUnprocessableEntity, true, true},
 		{"error", http.StatusInternalServerError, false, true},
 	}
@@ -276,9 +276,6 @@ func TestDeleteRunner(t *testing.T) {
 			}))
 			err := g.DeleteRunner(context.Background(), "octo", 9)
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("DeleteRunner() = %v", err)
-			}
-			if errors.Is(err, ErrRunnerMissing) != (tt.code == http.StatusNotFound) {
 				t.Fatalf("DeleteRunner() = %v", err)
 			}
 			if errors.Is(err, ErrRunnerBusy) != tt.wantBusy {

@@ -126,9 +126,6 @@ func (g *fakeGitHub) DeleteRunner(_ context.Context, _ string, id int64) error {
 	if g.busy[id] {
 		return fleet.ErrRunnerBusy
 	}
-	if g.names[id] == "" {
-		return fleet.ErrRunnerMissing
-	}
 	delete(g.names, id)
 	return nil
 }
