@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/akayami/runner-orchard/internal/fleet"
 )
@@ -635,4 +636,36 @@ func TestShutdownEndsTheLongPoll(t *testing.T) {
 		t.Fatal(out)
 	}
 	r.want("1:fast/one:reserved") // left for the other pod
+}
+
+func TestPodsTakeTurns(t *testing.T) {
+	r := newRig(t)
+	a, b, ctx := r.pods[0].store, r.pods[1].store, t.Context()
+	turn := func(s *Store) time.Duration {
+		t.Helper()
+		wait, err := s.PollTurn(ctx, "default", 15*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return wait
+	}
+	if turn(a) != 0 {
+		t.Fatal("the first turn must be free")
+	}
+	if wait := turn(b); wait < 14*time.Second || wait > 15*time.Second {
+		t.Fatal(wait)
+	}
+	if _, err := a.pool.Exec(ctx, `UPDATE polls SET last = last - interval '15 seconds'`); err != nil {
+		t.Fatal(err)
+	}
+	// Both wake up together: exactly one goes.
+	var wg sync.WaitGroup
+	var got [2]time.Duration
+	for i, s := range []*Store{a, b} {
+		wg.Go(func() { got[i], _ = s.PollTurn(ctx, "default", 15*time.Second) })
+	}
+	wg.Wait()
+	if (got[0] == 0) == (got[1] == 0) {
+		t.Fatal(got)
+	}
 }

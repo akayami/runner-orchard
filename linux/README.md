@@ -118,7 +118,9 @@ later).
 3. Write `/etc/runner-orchard/agent.json` from `agent.example.json`. Container
    names follow `COMPOSE_PROJECT_NAME`. Put the host's dispatch token in
    `token_file`, readable only by `orchard-agent`; the plan holds its SHA-256.
-4. Install `runner-orchard-agent.service` and enable it.
+4. Install `runner-orchard-agent.service` and enable it. If a private CA issued the
+   dispatcher's certificate, put the CA certificate on the host and set
+   `SSL_CERT_FILE` in the unit; the system's trust store stays unchanged.
 
 `gate_file` is optional: JSON `{"time": <unix seconds>, "drain": false}` that
 your own gate rewrites every 2 s. When it is older than 10 s, unreadable or

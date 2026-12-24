@@ -5,7 +5,7 @@
 Linux Docker host and starts the runner containers. Both are off unless
 deployed; the console works without them.
 
-    GitHub  <--poll 15 s--  dispatcher (2 pods)  <--long poll--  agent on a host
+    GitHub  <--poll 30 s--  dispatcher (2 pods)  <--long poll--  agent on a host
                               |        |
                           PostgreSQL   +--Kubernetes API--> one-shot Job
 
@@ -77,9 +77,11 @@ token that works once, for one dispatch, until it expires.
   `GITHUB_TOKEN`, or `github_app` in the file. The credential needs read access to
   Actions of the repositories and write access to the organization's self-hosted
   runners. A GitHub App is better: it has a request limit of its own.
-- Each pod polls by itself. Unchanged answers are free (ETag), but every running
-  workflow changes often: allow about 240 requests an hour for each pod and
-  active run. A pod polls every 30 s below 1500 requests left, every 60 s below 500.
+- Each pod polls every `poll_seconds` (30). A timestamp in PostgreSQL keeps the pods
+  at least half of that apart, so two pods together look about every 15 s and a
+  single one every 30 s. Unchanged answers are free (ETag), but a running workflow
+  changes often: allow about 120 requests an hour for each pod and active run. A pod
+  polls once a minute below 1500 requests left, every two minutes below 500.
   Watch `orchard_dispatch_github_requests_left`.
 - Agent token: `openssl rand -hex 32`; the plan gets its SHA-256
   (`printf %s TOKEN | sha256sum`). Use HTTPS between agent and dispatcher: answers

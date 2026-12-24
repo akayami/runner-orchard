@@ -46,7 +46,7 @@ type KubeConfig struct {
 
 func (c *Config) Validate() error {
 	if c.PollSeconds == 0 {
-		c.PollSeconds = 15
+		c.PollSeconds = 30
 	}
 	if c.ClaimTimeoutSeconds == 0 {
 		c.ClaimTimeoutSeconds = 120
@@ -143,16 +143,18 @@ func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher 
 func (d *Dispatcher) Run(ctx context.Context) {
 	go d.every(ctx, 5*time.Second, d.Reconcile)
 	go d.every(ctx, time.Hour, d.store.Prune)
+	interval := time.Duration(d.config.PollSeconds) * time.Second
 	for {
-		if err := d.Poll(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("poll: %v", err)
+		wait, err := d.store.PollTurn(ctx, d.config.Plan.Name, interval/2)
+		if err == nil && wait == 0 {
+			began := time.Now()
+			err = d.Poll(ctx)
+			wait = max(d.pace(interval)-time.Since(began), time.Second)
+		} else if err != nil {
+			wait = interval / 2
 		}
-		wait := time.Duration(d.config.PollSeconds) * time.Second
-		// Leave some of the request budget for registering and removing runners.
-		if n := d.github.Remaining(); n >= 0 && n < 500 {
-			wait = max(wait, time.Minute)
-		} else if n >= 0 && n < 1500 {
-			wait = max(wait, 30*time.Second)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("poll: %v", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -160,6 +162,18 @@ func (d *Dispatcher) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// pace slows polling down to leave some of the request budget for registering
+// and removing runners.
+func (d *Dispatcher) pace(interval time.Duration) time.Duration {
+	switch n := d.github.Remaining(); {
+	case n >= 0 && n < 500:
+		return max(interval, 2*time.Minute)
+	case n >= 0 && n < 1500:
+		return max(interval, time.Minute)
+	}
+	return interval
 }
 
 func (d *Dispatcher) every(ctx context.Context, interval time.Duration, f func(context.Context) error) {

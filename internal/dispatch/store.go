@@ -121,6 +121,20 @@ func (s *Store) Hosts(ctx context.Context) ([]HostStatus, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[HostStatus])
 }
 
+// PollTurn keeps the pods apart: it returns 0 and starts the caller's turn when
+// no pod began a poll within gap, else how long to wait. No pod owns the turn, so
+// one that is alone simply keeps its own interval.
+func (s *Store) PollTurn(ctx context.Context, plan string, gap time.Duration) (time.Duration, error) {
+	tag, err := s.pool.Exec(ctx, `INSERT INTO polls VALUES ($1, clock_timestamp())
+		ON CONFLICT (plan) DO UPDATE SET last = excluded.last WHERE polls.last <= excluded.last - $2::interval`, plan, gap)
+	if err != nil || tag.RowsAffected() == 1 {
+		return 0, err
+	}
+	var wait time.Duration
+	err = s.pool.QueryRow(ctx, `SELECT last + $2::interval - clock_timestamp() FROM polls WHERE plan = $1`, plan, gap).Scan(&wait)
+	return min(max(wait, 10*time.Millisecond), gap), err
+}
+
 // Seen records when each job was first seen and fills FirstSeen.
 func (s *Store) Seen(ctx context.Context, jobs []Job) error {
 	for i := range jobs {

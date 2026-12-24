@@ -3,7 +3,7 @@
   "allowed_hosts": ["dispatch.example.internal", "runner-orchard-dispatch.runner-orchard.svc.cluster.local"],
   "organization": "example-org",
   "repositories": ["example-org/app"],
-  "poll_seconds": 15,
+  "poll_seconds": 30,
   "claim_timeout_seconds": 120,
   "kubernetes": {
     "namespace": "runners",

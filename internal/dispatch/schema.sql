@@ -3,6 +3,11 @@ CREATE TABLE IF NOT EXISTS plans (
   revision bigint NOT NULL,
   plan jsonb NOT NULL
 );
+-- When any pod last began a poll, one row for each plan.
+CREATE TABLE IF NOT EXISTS polls (
+  plan text PRIMARY KEY,
+  last timestamptz NOT NULL
+);
 CREATE TABLE IF NOT EXISTS jobs (
   job_id bigint PRIMARY KEY,
   first_seen timestamptz NOT NULL,
