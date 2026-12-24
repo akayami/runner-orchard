@@ -309,13 +309,18 @@ func (d *Dispatcher) removeRunner(ctx context.Context, x Dispatch) (busy, gone b
 			return false, false, err
 		}
 	}
+	// Deleting a runner that is already gone also succeeds, so look first: GitHub
+	// removes a single-use runner by itself only after it ran a job.
+	exists, _, err := d.github.RunnerExists(ctx, d.config.Organization, id)
+	if err != nil {
+		return false, false, err
+	}
+	if !exists {
+		return false, true, d.store.RanUnseen(ctx, x.ID)
+	}
 	err = d.github.DeleteRunner(ctx, d.config.Organization, id)
 	if errors.Is(err, fleet.ErrRunnerBusy) {
 		return true, false, nil
-	}
-	if errors.Is(err, fleet.ErrRunnerMissing) {
-		// It ran a job that was too short to be seen running.
-		return false, true, d.store.RanUnseen(ctx, x.ID)
 	}
 	return false, err == nil, err
 }

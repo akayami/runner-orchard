@@ -32,10 +32,6 @@ type Queue struct {
 // ErrRunnerBusy is returned when GitHub refuses to delete a runner with a job.
 var ErrRunnerBusy = errors.New("runner is busy")
 
-// ErrRunnerMissing is returned when a runner to delete is not registered. GitHub
-// removes a single-use runner itself, but only after it ran a job.
-var ErrRunnerMissing = errors.New("runner is not registered")
-
 // Queue lists the queued jobs of a repository. Runs in progress count too: a
 // job that needs another one is queued while its run is already in progress. Queued
 // runs come first: a run that starts in between is then in the second list.
@@ -199,12 +195,12 @@ func (g *GitHub) RunnerExists(ctx context.Context, org string, id int64) (exists
 	return err == nil, out.Busy, err
 }
 
-// DeleteRunner removes a runner, or says that it is busy or missing.
+// DeleteRunner removes a runner. One that is already gone counts as removed.
 func (g *GitHub) DeleteRunner(ctx context.Context, org string, id int64) error {
 	code, err := g.call(ctx, "DELETE", fmt.Sprintf("/orgs/%s/actions/runners/%d", org, id), nil, nil)
 	switch code {
 	case http.StatusNotFound:
-		return ErrRunnerMissing
+		return nil
 	case http.StatusUnprocessableEntity:
 		return ErrRunnerBusy
 	}
