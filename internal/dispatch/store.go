@@ -433,9 +433,12 @@ func (s *Store) RunnerGone(ctx context.Context, id int64) error {
 
 const unseen = "ended before a job was seen"
 
-// RanUnseen corrects a dispatch that looked failed although its runner had a job.
+// RanUnseen settles a dispatch whose runner is no longer registered: it had a job
+// that nobody saw. (If the answer to our own delete was lost, this is wrong; only
+// the history shows it.)
 func (s *Store) RanUnseen(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET state = 'done', reason = '' WHERE id = $1 AND state = 'failed' AND reason = $2`, id, unseen)
+	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET state = 'done', reason = '', runner_gone = true, changed = clock_timestamp(), ended = coalesce(ended, clock_timestamp())
+		WHERE id = $1 AND (state = 'claimed' OR state = 'failed' AND reason = $2)`, id, unseen)
 	return err
 }
 

@@ -699,4 +699,12 @@ func TestShortJobIsNotAFailure(t *testing.T) {
 	r.later("30 seconds")
 	r.reconcile()
 	r.want("1:fast/one:done 2:fast/one:failed")
+	// The same when the host never reported back.
+	r.queue(3)
+	r.poll()
+	r.report(0, true, free("one"), free("two"))
+	r.github.set(func() { clear(r.github.names) })
+	r.later("121 seconds")
+	r.reconcile()
+	r.want("1:fast/one:done 2:fast/one:failed 3:fast/one:done")
 }
