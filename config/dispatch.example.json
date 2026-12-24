@@ -1,0 +1,47 @@
+{
+  "listen": "0.0.0.0:8080",
+  "allowed_hosts": ["dispatch.example.internal", "runner-orchard-dispatch.runner-orchard.svc.cluster.local"],
+  "organization": "example-org",
+  "repositories": ["example-org/app"],
+  "poll_seconds": 15,
+  "claim_timeout_seconds": 120,
+  "kubernetes": {
+    "namespace": "runners",
+    "claim_url": "http://runner-orchard-dispatch.runner-orchard.svc.cluster.local:8080/api/dispatch/v1/claim",
+    "template": {
+      "spec": {
+        "automountServiceAccountToken": false,
+        "containers": [{
+          "name": "runner",
+          "image": "ghcr.io/actions/actions-runner:latest",
+          "command": ["/bin/bash", "-c", "config=$(printf 'Authorization: Bearer %s' \"$ORCHARD_CLAIM_TOKEN\" | curl -fsS --retry 5 --retry-connrefused -H @- -H 'Content-Type: application/json' -d \"{\\\"dispatch\\\":$ORCHARD_DISPATCH}\" \"$ORCHARD_CLAIM_URL\") || exit 1; export ACTIONS_RUNNER_INPUT_JITCONFIG=\"$config\"; unset config ORCHARD_CLAIM_TOKEN; exec ./run.sh"]
+        }]
+      }
+    }
+  },
+  "plan": {
+    "revision": 1,
+    "hosts": [
+      {
+        "name": "linux-builder-1",
+        "kind": "agent",
+        "token_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "slots": [
+          {"name": "builder-1", "labels": ["self-hosted", "linux", "x64", "linux-build"], "runner_group": "Default", "repositories": ["example-org/app"]},
+          {"name": "builder-2", "labels": ["self-hosted", "linux", "x64", "linux-build"], "runner_group": "Default", "repositories": ["example-org/app"]}
+        ]
+      },
+      {
+        "name": "cluster",
+        "kind": "kubernetes",
+        "slots": [
+          {"name": "pod-1", "labels": ["self-hosted", "linux", "x64", "linux-build"], "runner_group": "Default", "repositories": ["example-org/app"]}
+        ]
+      }
+    ],
+    "tiers": [
+      {"name": "fast", "hosts": ["linux-builder-1"]},
+      {"name": "overflow", "hosts": ["cluster"], "overflow_delay_seconds": 60}
+    ]
+  }
+}

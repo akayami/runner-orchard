@@ -1,0 +1,29 @@
+# Override for compose.yaml: single-use (JIT) runners started by "orchard agent".
+# Needs Docker Compose 2.24.4 or later (!override). Only the dind services run
+# permanently; the agent creates each runner container for one job.
+x-jit: &jit
+  stdin_open: true
+  restart: "no"
+  entrypoint: ["/bin/bash", "/opt/orchard/jit-entrypoint.sh"]
+  labels:
+    orchard.dispatch: "${ORCHARD_DISPATCH:-0}"
+    orchard.runner: "${ORCHARD_RUNNER_NAME:-}"
+
+services:
+  runner-1:
+    <<: *jit
+    # No ./state mount: there is no persistent registration.
+    volumes: !override
+      - "sock-1:/var/run"
+      - "work-1:/home/runner/_work"
+      - "externals-1:/externals-share"
+      - "./ci:/opt/orchard:ro"
+      - "./locks:/locks"
+  runner-2:
+    <<: *jit
+    volumes: !override
+      - "sock-2:/var/run"
+      - "work-2:/home/runner/_work"
+      - "externals-2:/externals-share"
+      - "./ci:/opt/orchard:ro"
+      - "./locks:/locks"

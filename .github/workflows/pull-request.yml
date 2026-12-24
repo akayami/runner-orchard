@@ -50,7 +50,14 @@ jobs:
       - name: Compose files
         run: |
           docker compose -f linux/compose.yaml --env-file linux/.env.example config --quiet
+          docker compose -f linux/compose.yaml -f linux/compose.jit.yaml --env-file linux/.env.example config --quiet
           docker compose -f compose.yaml config --quiet
+      - name: Helm chart
+        run: |
+          helm lint charts/runner-orchard
+          jq '{dispatch: {enabled: true, config: ., databaseSecret: {name: "db"}, githubSecret: {name: "github"}}, serviceMonitor: {enabled: true}}' \
+            config/dispatch.example.json > "$RUNNER_TEMP/values.json"
+          helm template orchard charts/runner-orchard -f "$RUNNER_TEMP/values.json" > /dev/null
       - name: Host lock
         run: bash linux/test_host_lock.sh
       - name: Console script syntax

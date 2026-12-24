@@ -1,0 +1,90 @@
+# On-demand runner dispatch
+
+`orchard dispatch` finds queued GitHub Actions jobs and starts one single-use
+(JIT) runner for each, on the best free machine. `orchard agent` runs on each
+Linux Docker host and starts the runner containers. Both are off unless
+deployed; the console works without them.
+
+    GitHub  <--poll 15 s--  dispatcher (2 pods)  <--long poll--  agent on a host
+                              |        |
+                          PostgreSQL   +--Kubernetes API--> one-shot Job
+
+The dispatcher is a separate Deployment. The console keeps telemetry and
+enrollments in memory, so it stays at one replica.
+
+## Plan: hosts and tiers
+
+The plan is JSON: `hosts` (slots with labels, runner group, allowed
+repositories) and ordered `tiers` of host names. It is stored in PostgreSQL so
+both pods always use the same one. A pod writes its configured plan at start
+only when `revision` is higher than the stored one: **raise `revision` with every
+change.** `name` allows more than one plan later; only `default` is used now.
+
+A job matches a slot when all its labels are among the slot's labels (ignoring
+case) and the slot allows its repository. GitHub does not say which runner group
+a queued job asks for; labels must therefore be enough to choose a slot.
+
+For each queued job, oldest first: walk tiers, hosts and slots in order and take
+the first free match. A tier with `overflow_delay_seconds` is skipped until the
+job has waited that long, but only while an earlier tier has a live matching slot
+that is merely busy. If no earlier tier can run the job, there is no delay.
+
+`exclusive` slots (an emulator on a small host) never share the host: they start
+only when every other slot of the host has been free for
+`exclusive_idle_seconds`, and nothing else starts while one is active.
+
+## Life of a dispatch
+
+`reserved` -> `claimed` -> `running` -> `done`; or `expired`, `failed`, `cancelled`.
+
+- **reserved:** one transaction inserts the row. Partial unique indexes allow one
+  waiting dispatch per job and one active dispatch per slot, so two pods cannot
+  start the same job twice. There is no leader.
+- **claimed:** the pod that talks to the host (or to the Kubernetes pod) changes
+  the row first, then asks GitHub for the JIT configuration and returns it in the
+  same response. The configuration is a credential: it is never logged, stored in
+  the database, put in a Kubernetes object, or put in container settings.
+- **running:** the runner has a job. GitHub does not tie a runner to one job, so it
+  may take another matching one. The original job, if still queued, may then be
+  dispatched again.
+- **Not picked up within `claim_timeout_seconds` (120; a Kubernetes pod has
+  `start_timeout_seconds`, 600, to start):** ask GitHub. Busy: running.
+  Otherwise delete the runner first, then release job and slot. GitHub refuses to
+  delete a busy runner, so a job that starts at that moment is safe.
+- A job is dispatched again only when a poll that began at least 10 s after the
+  last change of its previous dispatch still shows it queued. After failures it
+  waits 15 s, 30 s, ... up to 10 minutes, and prefers hosts that did not fail.
+
+## Agent protocol
+
+`POST /api/dispatch/v1/poll`, bearer token (the plan holds only its SHA-256), at
+most 25 s. The agent has one request open at a time; `seq` only grows, and an older
+request is ignored unless the host was silent for 45 s. A slot reported free has no runner: the server ends whatever
+dispatch it had there. When the local gate closes, the agent drops the open
+request and polls with `ready: false`; running jobs finish. A start that arrives
+anyway is returned in `rejected`.
+
+`stop` lists dispatches whose GitHub runner is already deleted. The agent stops the
+container only when it has no `Runner.Worker` process. Unknown never means idle.
+
+`POST /api/dispatch/v1/claim` serves Kubernetes pods. The Job object holds a random
+token that works once, for one dispatch, until it expires.
+
+## Setup
+
+- `orchard dispatch -config FILE`, see `config/dispatch.example.json`. Environment:
+  `DATABASE_URL` (a database of its own; the tables are created at start) and
+  `GITHUB_TOKEN`, or `github_app` in the file. The credential needs read access to
+  Actions of the repositories and write access to the organization's self-hosted
+  runners. A GitHub App is better: it has a request limit of its own.
+- Each pod polls by itself. Unchanged answers are free (ETag), but every running
+  workflow changes often: allow about 240 requests an hour for each pod and
+  active run. A pod polls every 30 s below 1500 requests left, every 60 s below 500.
+  Watch `orchard_dispatch_github_requests_left`.
+- Agent token: `openssl rand -hex 32`; the plan gets its SHA-256
+  (`printf %s TOKEN | sha256sum`). Use HTTPS between agent and dispatcher: answers
+  contain runner credentials.
+- Do not give a slot labels that another system also serves (a static runner or an
+  ARC scale set): both start a runner for the same job. The surplus runner is
+  removed after the claim timeout.
+- Look at `GET /api/dispatch/v1/status` for hosts, active and recent dispatches.

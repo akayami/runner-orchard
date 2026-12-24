@@ -27,7 +27,7 @@ func main() {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: orchard serve|collect|supervise -config FILE | orchard status|pause|resume|update|version")
+		return fmt.Errorf("usage: orchard serve|collect|supervise|dispatch|agent -config FILE | orchard status|pause|resume|update|version")
 	}
 	switch os.Args[1] {
 	case "version", "-version", "--version":
@@ -70,6 +70,12 @@ func run() error {
 			return fmt.Errorf("invalid collector configuration: %w", err)
 		}
 		return collector.Run(ctx, c)
+	}
+	if os.Args[1] == "dispatch" {
+		return dispatchCommand(ctx, dec)
+	}
+	if os.Args[1] == "agent" {
+		return agentCommand(ctx, dec)
 	}
 	if os.Args[1] != "serve" {
 		return fmt.Errorf("unknown command")

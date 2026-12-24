@@ -1,0 +1,11 @@
+{
+  "server": "https://dispatch.example.internal",
+  "host": "linux-builder-1",
+  "token_file": "/etc/runner-orchard/agent.token",
+  "compose_file": ["/opt/orchard-runners/compose.yaml", "/opt/orchard-runners/compose.jit.yaml"],
+  "env_file": "/opt/orchard-runners/.env",
+  "slots": [
+    {"name": "builder-1", "service": "runner-1", "container": "orchard-runners-runner-1-1"},
+    {"name": "builder-2", "service": "runner-2", "container": "orchard-runners-runner-2-1"}
+  ]
+}
