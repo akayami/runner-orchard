@@ -20,6 +20,16 @@ CREATE TABLE IF NOT EXISTS hosts (
   free_slots text[] NOT NULL,
   seen timestamptz NOT NULL
 );
+-- Columns added later: tables exist already, and older pods insert without them.
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS reported text[]; -- all slots in the last report
+-- The queue as the last poll saw it, for the status of either pod.
+CREATE TABLE IF NOT EXISTS queue (
+  plan text PRIMARY KEY,
+  observed timestamptz NOT NULL,
+  total int NOT NULL,
+  jobs jsonb NOT NULL,
+  errors jsonb NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dispatches (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   job_id bigint NOT NULL,
@@ -42,6 +52,20 @@ CREATE TABLE IF NOT EXISTS dispatches (
   -- When cleanup may look at it again. Failing rows must not block others.
   next_check timestamptz NOT NULL DEFAULT '-infinity'
 );
+-- The job the runner really had, which may differ from job_id.
+ALTER TABLE dispatches
+  ADD COLUMN IF NOT EXISTS run_job_id bigint,
+  ADD COLUMN IF NOT EXISTS run_repository text,
+  ADD COLUMN IF NOT EXISTS run_job_name text,
+  ADD COLUMN IF NOT EXISTS run_url text,
+  ADD COLUMN IF NOT EXISTS run_queued_at timestamptz,
+  ADD COLUMN IF NOT EXISTS run_started_at timestamptz,
+  ADD COLUMN IF NOT EXISTS run_completed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS conclusion text,
+  ADD COLUMN IF NOT EXISTS result_check timestamptz NOT NULL DEFAULT '-infinity',
+  ADD COLUMN IF NOT EXISTS result_tries int NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS dispatches_runner ON dispatches (runner_id) WHERE runner_id > 0;
+CREATE INDEX IF NOT EXISTS dispatches_result ON dispatches (result_check) WHERE run_job_id IS NOT NULL AND conclusion IS NULL;
 -- One runner on its way per job; a running one may have taken another job.
 CREATE UNIQUE INDEX IF NOT EXISTS dispatches_job ON dispatches (job_id) WHERE state IN ('reserved', 'claimed');
 -- One runner per slot.

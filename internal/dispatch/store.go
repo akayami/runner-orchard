@@ -288,8 +288,9 @@ func (s *Store) CancelVanished(ctx context.Context, repositories []string, queue
 // its clock can have been set back. It settles its dispatches and
 // returns those the agent should stop.
 func (s *Store) Report(ctx context.Context, r PollRequest) (stop []int64, err error) {
-	free, busy, working := []string{}, []int64{}, []int64{}
+	free, reported, busy, working := []string{}, []string{}, []int64{}, []int64{}
 	for _, slot := range r.Slots {
+		reported = append(reported, slot.Name)
 		switch slot.State {
 		case "free":
 			free = append(free, slot.Name)
@@ -303,9 +304,9 @@ func (s *Store) Report(ctx context.Context, r PollRequest) (stop []int64, err er
 		}
 	}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO hosts VALUES ($1, $2, $3, $4, clock_timestamp())
-			ON CONFLICT (host) DO UPDATE SET seq = excluded.seq, ready = excluded.ready, free_slots = excluded.free_slots, seen = excluded.seen
-			WHERE hosts.seq < excluded.seq OR hosts.seen < clock_timestamp() - interval '45 seconds'`, r.Host, r.Seq, r.Ready, free)
+		tag, err := tx.Exec(ctx, `INSERT INTO hosts VALUES ($1, $2, $3, $4, clock_timestamp(), $5)
+			ON CONFLICT (host) DO UPDATE SET seq = excluded.seq, ready = excluded.ready, free_slots = excluded.free_slots, seen = excluded.seen, reported = excluded.reported
+			WHERE hosts.seq < excluded.seq OR hosts.seen < clock_timestamp() - interval '45 seconds'`, r.Host, r.Seq, r.Ready, free, reported)
 		if err != nil {
 			return err
 		}

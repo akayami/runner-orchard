@@ -193,3 +193,28 @@ The power agent runs independently of the build listener and preserves the
 runner's signing session and other labels. Install the binding and supervisor
 when commissioning another Mac. The Windows installer supplies its SCM
 supervisor. The console never grants routing permissions from telemetry alone.
+
+## Dispatch view
+
+With `"dispatch_url"` in the console configuration, the page has a "Dispatch"
+view: the tiers in order with their hosts, overflow delay and slots (free,
+starting, busy or unavailable and why), the queued jobs with their waiting time,
+and recent jobs with host, wait, duration, result and a GitHub link. Without the
+key the view is hidden.
+
+```json
+"dispatch_url": "http://runner-orchard-dispatch.runner-orchard.svc.cluster.local:8080"
+```
+
+`GET /api/dispatch` asks the dispatcher's status route on the server side: 4 s
+timeout, at most 1 MiB, no redirects, cached for 5 s. It returns
+`{"configured":false}`, `{"configured":true,"data":...}` or
+`{"configured":true,"error":"..."}`, and passes on only the fields the page uses.
+The same host and origin checks apply as for the other routes. No credential is
+needed; the URL's host must be in the dispatcher's `allowed_hosts`. The page
+warns when the dispatcher cannot be reached (it keeps the last data, with its
+time), when a repository's queue cannot be read, or when the queue was last read
+more than 3 minutes ago.
+
+The agent reports only ready or not ready, so a host with a closed gate reads
+"not accepting new jobs (desktop in use or drained)".

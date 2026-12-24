@@ -72,6 +72,10 @@ type fakeGitHub struct {
 	labels  map[string][]string
 	jitErr  error
 	partial bool
+	running []fleet.RunningJob
+	results map[int64]fleet.JobResult // by job id; missing means GitHub has no such job
+	jobErr  error
+	reads   int // calls of Job
 }
 
 func newFake() *fakeGitHub {
@@ -81,7 +85,7 @@ func (g *fakeGitHub) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
 func (g *fakeGitHub) Queue(context.Context, string) (fleet.Queue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	q := fleet.Queue{Jobs: slices.Clone(g.queue), Complete: !g.partial}
+	q := fleet.Queue{Jobs: slices.Clone(g.queue), Running: slices.Clone(g.running), Complete: !g.partial}
 	for id, busy := range g.busy {
 		if busy {
 			q.Busy = append(q.Busy, id)
@@ -128,6 +132,13 @@ func (g *fakeGitHub) DeleteRunner(_ context.Context, _ string, id int64) error {
 	}
 	delete(g.names, id)
 	return nil
+}
+func (g *fakeGitHub) Job(_ context.Context, _ string, id int64) (fleet.JobResult, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.reads++
+	job, ok := g.results[id]
+	return job, ok, g.jobErr
 }
 func (g *fakeGitHub) Remaining() int { return 5000 }
 
@@ -263,7 +274,7 @@ func (r *rig) reconcile() {
 func (r *rig) later(d string) {
 	r.t.Helper()
 	for _, sql := range []string{
-		`UPDATE dispatches SET created = created - $1::interval, changed = changed - $1::interval, ended = ended - $1::interval, next_check = next_check - $1::interval`,
+		`UPDATE dispatches SET created = created - $1::interval, changed = changed - $1::interval, ended = ended - $1::interval, next_check = next_check - $1::interval, result_check = result_check - $1::interval`,
 		`UPDATE jobs SET first_seen = first_seen - $1::interval`} {
 		if _, err := r.pods[0].store.pool.Exec(context.Background(), sql, d); err != nil {
 			r.t.Fatal(err)

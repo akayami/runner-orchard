@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/akayami/runner-orchard/internal/version"
 )
@@ -21,11 +22,29 @@ type QueuedJob struct {
 	Labels []string
 }
 
+// RunningJob is a job a runner has now. GitHub may give a runner another
+// matching job than the one it was started for.
+type RunningJob struct {
+	RunnerID, ID          int64
+	Repository, Name, URL string
+	Created, Started      time.Time
+}
+
+// JobResult is a job as GitHub knows it at the moment.
+type JobResult struct {
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion"`
+	Created    time.Time `json:"created_at"`
+	Started    time.Time `json:"started_at"`
+	Completed  time.Time `json:"completed_at"`
+}
+
 // Queue is one repository's waiting jobs and the runners at work. Complete is
 // false when a bound cut the scan short: a job missing here may still wait.
 type Queue struct {
 	Jobs     []QueuedJob
 	Busy     []int64
+	Running  []RunningJob
 	Complete bool
 }
 
@@ -78,9 +97,10 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Qu
 			Jobs []struct {
 				ID       int64    `json:"id"`
 				Name     string   `json:"name"`
-				Status   string   `json:"status"`
 				Labels   []string `json:"labels"`
 				RunnerID int64    `json:"runner_id"`
+				URL      string   `json:"html_url"`
+				JobResult
 			} `json:"jobs"`
 		}
 		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d", repo, run, page), &data); err != nil {
@@ -92,6 +112,7 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Qu
 				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels})
 			case j.Status == "in_progress" && j.RunnerID > 0:
 				out.Busy = append(out.Busy, j.RunnerID)
+				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Created: j.Created, Started: j.Started})
 			}
 		}
 		if len(data.Jobs) < 100 {
@@ -100,6 +121,18 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Qu
 	}
 	out.Complete = false
 	return nil
+}
+
+// Job reads one job; found is false when GitHub no longer has it.
+func (g *GitHub) Job(ctx context.Context, repo string, id int64) (job JobResult, found bool, err error) {
+	if !ValidScope("repos/" + repo) {
+		return job, false, fmt.Errorf("invalid repository")
+	}
+	code, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/jobs/%d", repo, id), nil, &job)
+	if code == http.StatusNotFound {
+		return job, false, nil
+	}
+	return job, err == nil, err
 }
 
 // call sends one uncached request. It does not wait for a running poll.

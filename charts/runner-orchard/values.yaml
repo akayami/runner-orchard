@@ -10,6 +10,7 @@ config:
   repositories: []
   token_file: ""
   poll_seconds: 30
+  # dispatch_url: http://RELEASE-dispatch:8080  # the Dispatch view; add the host to dispatch.config.allowed_hosts
   provisioning:
     enabled: false
     profiles: []

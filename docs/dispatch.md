@@ -92,3 +92,20 @@ token that works once, for one dispatch, until it expires.
   ARC scale set): both start a runner for the same job. The surplus runner is
   removed after the claim timeout.
 - Look at `GET /api/dispatch/v1/status` for hosts, active and recent dispatches.
+  It also has `plan_hosts` (each slot's state and why it is unavailable),
+  `queued_jobs` (at most 100, with `queued_total`) and `history` (50 ended
+  dispatches). The console's Dispatch view shows these (see `docs/console.md`).
+  It has no token hashes or claim data.
+
+## The job a runner really had
+
+GitHub may give a runner another matching job than the one it was started for.
+A poll records the job it sees on each runner, and after the dispatch ends the
+dispatcher reads that job's conclusion (`GET /repos/{repo}/actions/jobs/{id}`):
+at most 8 tries with doubling waits from 30 s, and none below 1500 requests
+left. A job that starts and ends between two polls is not seen; the history then
+names the job the runner was started for, as "job not confirmed", with the
+dispatch's own result. This changes nothing about which job is started where.
+
+The tables are upgraded at start by adding columns, so old and new pods can run
+together. The queue list is empty until a new pod has polled.

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func githubForTest(t *testing.T, handler http.Handler) *GitHub {
@@ -78,6 +79,9 @@ func TestQueue(t *testing.T) {
 		}
 		if !q.Complete || len(q.Jobs) != 2 || len(q.Busy) != 1 || q.Busy[0] != 7 {
 			t.Fatalf("got %+v", q)
+		}
+		if len(q.Running) != 1 || q.Running[0].RunnerID != 7 || q.Running[0].ID != 102 || q.Running[0].Repository != "octo/app" {
+			t.Fatalf("running %+v", q.Running)
 		}
 		slices.SortFunc(q.Jobs, func(a, b QueuedJob) int { return cmp.Compare(a.ID, b.ID) })
 		if q.Jobs[0].ID != 101 || q.Jobs[0].Name != "job 101" ||
@@ -299,5 +303,31 @@ func TestRemaining(t *testing.T) {
 	}
 	if got := g.Remaining(); got != 42 {
 		t.Fatalf("Remaining() = %d", got)
+	}
+}
+
+func TestJob(t *testing.T) {
+	g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/octo/app/actions/jobs/1":
+			w.Write([]byte(`{"status":"completed","conclusion":"success","created_at":"2026-01-01T10:00:00Z","started_at":"2026-01-01T10:01:00Z","completed_at":"2026-01-01T10:03:00Z"}`))
+		case "/repos/octo/app/actions/jobs/2":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	job, found, err := g.Job(t.Context(), "octo/app", 1)
+	if err != nil || !found || job.Conclusion != "success" || job.Completed.Sub(job.Started) != 2*time.Minute {
+		t.Fatal(job, found, err)
+	}
+	if _, found, err = g.Job(t.Context(), "octo/app", 2); err != nil || found {
+		t.Fatal(found, err)
+	}
+	if _, _, err = g.Job(t.Context(), "octo/app", 3); err == nil {
+		t.Fatal("no error")
+	}
+	if _, _, err = g.Job(t.Context(), "../x", 1); err == nil {
+		t.Fatal("invalid repository accepted")
 	}
 }
