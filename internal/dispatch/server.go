@@ -216,15 +216,24 @@ func (d *Dispatcher) status(w http.ResponseWriter, r *http.Request) {
 	hosts, err2 := d.store.Hosts(ctx)
 	active, err3 := d.store.Active(ctx)
 	recent, err4 := d.store.Recent(ctx, 50)
-	if err := errors.Join(err, err2, err3, err4); err != nil {
+	view, err5 := d.store.View(ctx, plan)
+	if err := errors.Join(err, err2, err3, err4, err5); err != nil {
 		unavailable(w, "status", err)
 		return
 	}
 	left := d.github.Remaining()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	reply(w, map[string]any{"revision": plan.Revision, "tiers": plan.Tiers, "hosts": hosts, "active": active, "recent": recent,
-		"queued": d.queued, "last_poll": d.lastPoll, "poll_errors": d.pollErrs, "github_requests_left": left})
+	reply(w, struct {
+		View
+		Hosts    []HostStatus      `json:"hosts"`
+		Active   []Dispatch        `json:"active"`
+		Recent   []Dispatch        `json:"recent"`
+		Queued   int               `json:"queued"`
+		LastPoll time.Time         `json:"last_poll"`
+		Errors   map[string]string `json:"poll_errors"`
+		Left     int               `json:"github_requests_left"`
+	}{view, hosts, active, recent, d.queued, d.lastPoll, d.pollErrs, left})
 }
 
 func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {

@@ -35,6 +35,8 @@ type Config struct {
 	RunnerSets     []RunnerSet            `json:"runner_sets,omitempty"`
 	MacWorkers     []WorkerBinding        `json:"mac_workers,omitempty"`
 	WindowsWorkers []WorkerBinding        `json:"windows_workers,omitempty"`
+	// DispatchURL is the base URL of "orchard dispatch", for the Dispatch view.
+	DispatchURL string `json:"dispatch_url,omitempty"`
 }
 
 func (c Config) Validate() error {
@@ -67,6 +69,9 @@ func (c Config) Validate() error {
 		return err
 	}
 	if err := validateRunnerSets(c.RunnerSets); err != nil {
+		return err
+	}
+	if err := validDispatchURL(c.DispatchURL); err != nil {
 		return err
 	}
 	return c.Provisioning.validate()
@@ -195,6 +200,7 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 		applyRunnerSets(&v, config.RunnerSets)
 		jsonResponse(w, v)
 	})
+	mux.HandleFunc("GET /api/dispatch", dispatchHandler(config.DispatchURL))
 	mux.HandleFunc("GET /api/drift", driftHandler(state, config))
 	mux.HandleFunc("GET /api/history/{id}", func(w http.ResponseWriter, r *http.Request) {
 		minutes := 120

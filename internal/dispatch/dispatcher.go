@@ -110,6 +110,7 @@ type GitHub interface {
 	FindRunner(ctx context.Context, org, name string) (int64, error)
 	RunnerExists(ctx context.Context, org string, id int64) (exists, busy bool, err error)
 	DeleteRunner(ctx context.Context, org string, id int64) error
+	Job(ctx context.Context, repo string, id int64) (fleet.JobResult, bool, error)
 	Remaining() int
 }
 
@@ -202,7 +203,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		return err
 	}
 	jobs, ids, busy, complete := []Job{}, []int64{}, []int64{}, []string{}
-	errs := map[string]string{}
+	errs, running := map[string]string{}, []fleet.RunningJob{}
 	for _, repo := range d.config.Repositories {
 		q, err := d.github.Queue(ctx, repo)
 		if err != nil {
@@ -210,6 +211,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 			continue
 		}
 		busy = append(busy, q.Busy...)
+		running = append(running, q.Running...)
 		if q.Complete {
 			complete = append(complete, repo)
 		}
@@ -241,7 +243,9 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 	d.mu.Lock()
 	d.waiting, d.observed = jobs, observed
 	d.mu.Unlock()
-	return d.reserve(ctx, jobs, observed)
+	// What the status shows is recorded last: its failure must not stop dispatching.
+	return errors.Join(d.reserve(ctx, jobs, observed), d.store.Ran(ctx, running),
+		d.store.SaveQueue(ctx, d.config.Plan.Name, jobs, errs, observed))
 }
 
 func (d *Dispatcher) reserve(ctx context.Context, jobs []Job, observed time.Time) error {
@@ -284,7 +288,28 @@ func (p Plan) serves(j Job) bool {
 // Reconcile moves dispatches on. Both pods may do the same step twice: GitHub
 // and Kubernetes calls are repeatable and each update checks the old state.
 func (d *Dispatcher) Reconcile(ctx context.Context) error {
-	return errors.Join(d.overdue(ctx), d.lost(ctx), d.leftover(ctx), d.kubernetes(ctx))
+	return errors.Join(d.overdue(ctx), d.lost(ctx), d.leftover(ctx), d.kubernetes(ctx), d.results(ctx))
+}
+
+// results reads how the jobs of ended dispatches went. It is only for display, so
+// it waits when the request budget is low.
+func (d *Dispatcher) results(ctx context.Context) error {
+	if n := d.github.Remaining(); n >= 0 && n < 1500 {
+		return nil
+	}
+	list, err := d.store.Unresolved(ctx)
+	for _, x := range list {
+		job, found, e := d.github.Job(ctx, x.Repository, x.JobID)
+		switch {
+		case e != nil:
+		case !found:
+			e = d.store.SetResult(ctx, x.ID, fleet.JobResult{})
+		case job.Status == "completed":
+			e = d.store.SetResult(ctx, x.ID, job)
+		}
+		err = errors.Join(err, e)
+	}
+	return err
 }
 
 func (d *Dispatcher) overdue(ctx context.Context) error {

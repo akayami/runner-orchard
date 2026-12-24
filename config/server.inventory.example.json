@@ -4,6 +4,7 @@
   "scopes": ["orgs/example"],
   "repositories": [],
   "token_file": "",
+  "dispatch_url": "http://runner-orchard-dispatch.runner-orchard.svc.cluster.local:8080",
   "poll_seconds": 30,
   "runners": [
     {
