@@ -17,7 +17,9 @@ class FakeDocker:
         self.on_end = lambda name: self.states.update({name: "stopped"})
         self.fail_start = False
 
-    def state(self, name):
+    def state(self, name, missing_is_stopped=False):
+        if self.states[name] == "missing" and missing_is_stopped:
+            return "stopped"
         if self.states[name] == "unknown":
             raise Unknown("test")
         return self.states[name]
@@ -174,6 +176,85 @@ class GateTest(unittest.TestCase):
         self.assertEqual(status["slots"]["a"]["state"], "idle")
 
 
+class OnDemandGateTest(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        mock.patch.object(slotctl, "log", lambda *_: None).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def gate(self, **states):
+        self.docker = FakeDocker(**states)
+        return Gate({**CONFIG, "on_demand": True}, self.docker, lambda: self.now)
+
+    run_for = GateTest.run_for
+
+    def test_shared_slots_are_never_touched(self):
+        for drain in (False, True):
+            for x in ("stopped", "idle", "busy", "unknown"):
+                for shared in ("stopped", "missing", "idle", "busy", "unknown"):
+                    gate = self.gate(a=shared, b=shared, x=x)
+                    self.run_for(gate, 400, drain)
+                    gate.release()
+                    self.assertEqual([c for c in self.docker.calls if c[1] != "x"], [])
+                    self.assertLessEqual(set(self.docker.policies), {"x"})
+                    self.assertEqual((gate.wanted["a"], gate.wanted["b"]), (None, None))
+
+    def test_exclusive_waits_for_all_shared_to_be_stopped(self):
+        gate = self.gate(a="missing", b="idle", x="stopped")
+        self.run_for(gate, 200)
+        self.assertEqual(self.docker.calls, [])
+        self.docker.states["b"] = "stopped"
+        self.run_for(gate, 58)
+        self.assertEqual(self.docker.calls, [])
+        self.run_for(gate, 6)
+        self.assertEqual(self.docker.calls, [("start", "x")])
+
+    def test_waiting_or_busy_shared_runner_takes_exclusive_offline(self):
+        for state in ("idle", "busy"):
+            gate = self.gate(a=state, b="unknown", x="idle")
+            self.run_for(gate, 4)
+            self.assertEqual(self.docker.calls, [])  # settling
+            self.run_for(gate, 6)
+            self.assertEqual(self.docker.calls, [("end", "x")])
+
+    def test_unknown_shared_slot_leaves_exclusive_alone(self):
+        for x in ("idle", "stopped"):
+            gate = self.gate(a="unknown", b="missing", x=x)
+            self.run_for(gate, 200)
+            self.assertIsNone(gate.wanted["x"])
+            self.assertEqual(self.docker.calls, [])
+
+    def test_gate_file_drains_for_operator_or_exclusive_job(self):
+        for x, drained in (("busy", True), ("idle", False), ("stopped", False), ("unknown", False)):
+            gate = self.gate(a="stopped", b="stopped", x=x)
+            gate.step()
+            self.assertEqual(gate.status(False)["drain"], drained, x)
+            self.assertTrue(gate.status(True)["drain"])
+
+    def test_operator_drain_takes_exclusive_offline(self):
+        gate = self.gate(a="missing", b="stopped", x="idle")
+        self.run_for(gate, 12, drain=True)
+        self.assertEqual(self.docker.calls, [("end", "x")])
+
+    def test_jobs_on_both_kinds_at_once(self):
+        gate = self.gate(a="stopped", b="missing", x="idle")
+        self.run_for(gate, 4)
+        self.docker.states.update(a="busy", x="busy")
+        self.run_for(gate, 100)
+        self.assertEqual(self.docker.calls, [])
+        self.assertTrue(gate.status(False)["drain"])
+
+    def test_after_an_exclusive_job_builds_come_first(self):
+        gate = self.gate(a="stopped", b="missing", x="busy")
+        self.run_for(gate, 200)
+        self.docker.states["x"] = "stopped"
+        self.run_for(gate, 58)
+        self.assertFalse(gate.status(False)["drain"])
+        self.assertEqual(self.docker.calls, [])
+        self.run_for(gate, 6)
+        self.assertEqual(self.docker.calls, [("start", "x")])
+
+
 class DockerStateTest(unittest.TestCase):
     def state(self, output, commands=()):
         docker = slotctl.Docker()
@@ -192,10 +273,44 @@ class DockerStateTest(unittest.TestCase):
             with self.assertRaises(Unknown):
                 self.state(output, commands)
 
+    def test_missing_container(self):
+        def inspect(stderr, **options):
+            with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr=stderr)):
+                return slotctl.Docker().state("a", **options)
+        for stderr in ("error: no such object: a", "Error response from daemon: No such container: a"):
+            self.assertEqual(inspect(stderr, missing_is_stopped=True), "stopped")
+            with self.assertRaises(Unknown):
+                inspect(stderr)
+        with self.assertRaises(Unknown):
+            inspect("Cannot connect to the Docker daemon", missing_is_stopped=True)
+
     def test_docker_error_is_unknown(self):
         with mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr="no PID column")):
             with self.assertRaises(Unknown):
                 slotctl.Docker().state("a")
+
+
+class CommandTest(unittest.TestCase):
+    def run_command(self, on_demand, command):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "slots.json"
+            path.write_text(json.dumps({**CONFIG, "on_demand": on_demand, "state_dir": directory}))
+            with mock.patch("sys.argv", ["slotctl", "--config", str(path), command]), \
+                    mock.patch("subprocess.run", return_value=mock.Mock(returncode=1, stdout="", stderr="error: no such object: a")), \
+                    mock.patch("builtins.print") as printed:
+                try:
+                    slotctl.main()
+                    code = 0
+                except SystemExit as error:
+                    code = error.code
+            return code, [call.args[0] for call in printed.call_args_list]
+
+    def test_status_and_idle(self):
+        code, lines = self.run_command(True, "idle")
+        self.assertEqual((code, lines[:2]), (1, ["a: stopped", "b: stopped"]))  # x is missing too: unknown
+        self.assertIn("unknown", lines[2])
+        self.assertIn("unknown", self.run_command(False, "status")[1][0])
+        self.assertIn("on_demand", self.run_command("yes", "status")[0])
 
 
 class WatchdogTest(unittest.TestCase):

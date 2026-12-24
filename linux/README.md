@@ -129,6 +129,16 @@ draining, the host takes no new jobs; running jobs finish. Do not put it in
 containers. The JIT configuration reaches the runner only through the
 container's stdin.
 
+With an exclusive slot that stays static (see "Slots that cannot run together"),
+set `"on_demand": true` in `slots.json` and point `gate_file` at the gate's
+`gate.json`. The gate then leaves the build slots to the agent. The exclusive
+runner is online only after all build containers have been stopped or missing
+for `idle_seconds`, and goes offline when one runs. `gate.json` drains while the
+exclusive slot runs a job, or after `slotctl.py drain`; the host lock remains the
+fallback. A build runner that already waits for its job still takes it during a
+drain, so before an update check that `slotctl.py status` shows the build slots
+`stopped`.
+
 ## What the collector reports on Linux
 
 - CPU, peak CPU, memory, swap and free space on `/`, from kernel counters
