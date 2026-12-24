@@ -52,6 +52,8 @@ def load_config(path):
             or len({*shared, exclusive}) != len(shared) + 1):
         raise SystemExit("config: shared (list) and exclusive (name) must be distinct container names")
     config.setdefault("idle_seconds", 60)
+    if not isinstance(config.setdefault("on_demand", False), bool):
+        raise SystemExit("config: on_demand must be true or false")
     config.setdefault("state_dir", "/var/lib/runner-orchard-slots")
     return config
 
@@ -96,9 +98,15 @@ class Docker:
             raise Unknown(f"cannot list container processes: {error}") from error
         return [name.strip() for name in (read_proc(p, "comm") for p in pids) if name]
 
-    def state(self, name):
+    def state(self, name, missing_is_stopped=False):
         """stopped, busy or idle; anything else raises Unknown."""
-        status, _, pid = self.call("inspect", "-f", "{{.State.Status}} {{.State.Pid}}", name).strip().partition(" ")
+        try:
+            output = self.call("inspect", "-f", "{{.State.Status}} {{.State.Pid}}", name)
+        except Unknown as error:
+            if missing_is_stopped and re.search("no such (object|container)", str(error), re.I):
+                return "stopped"
+            raise
+        status, _, pid = output.strip().partition(" ")
         if status in ("exited", "created"):
             return "stopped"
         if status != "running" or not pid.isdigit() or pid == "0":
@@ -127,6 +135,8 @@ class Gate:
     def __init__(self, config, docker, clock=time.monotonic):
         self.shared, self.exclusive = config["shared"], config["exclusive"]
         self.idle_seconds = config["idle_seconds"]
+        # Shared slots are single-use runners that "orchard agent" creates and starts.
+        self.on_demand = config.get("on_demand", False)
         self.docker, self.clock = docker, clock
         self.states, self.since, self.wanted = {}, {}, {}
         self.quiet_since = None
@@ -147,7 +157,7 @@ class Gate:
     def observe(self):
         for name in [*self.shared, self.exclusive]:
             try:
-                state, problem = self.docker.state(name), None
+                state, problem = self.docker.state(name, self.on_demand and name in self.shared), None
             except Unknown as error:
                 state, problem = "unknown", f"state unknown: {error}"
             self.note(name, problem)
@@ -166,20 +176,25 @@ class Gate:
         shared = [self.states[name] for name in self.shared]
         exclusive = self.states[self.exclusive]
         now = self.clock()
-        if all(state == "idle" for state in shared) and exclusive != "busy":
+        # A waiting single-use runner is about to have a job, so only stopped is quiet.
+        quiet = "stopped" if self.on_demand else "idle"
+        if all(state == quiet for state in shared) and exclusive != "busy":
             self.quiet_since = now if self.quiet_since is None else self.quiet_since
         else:
             self.quiet_since = None
         if drain:
-            return dict.fromkeys(self.states, "offline")
+            offline = dict.fromkeys(self.states, "offline")
+            return {**offline, **dict.fromkeys(self.shared)} if self.on_demand else offline
         for_shared = {"busy": "offline", "unknown": None}.get(exclusive, "online")
         if exclusive == "unknown" and now - self.changed[self.exclusive] >= UNKNOWN_LIMIT_SECONDS:
             for_shared = "online"
         for_exclusive = None
-        if "busy" in shared:
+        if "busy" in shared or (self.on_demand and "idle" in shared):
             for_exclusive = "offline"
         elif self.quiet_since is not None and now - self.quiet_since >= self.idle_seconds:
             for_exclusive = "online"
+        if self.on_demand:
+            for_shared = None  # the agent's; gate.json holds it back
         return {**dict.fromkeys(self.shared, for_shared), self.exclusive: for_exclusive}
 
     def policy(self, name):
@@ -227,6 +242,8 @@ class Gate:
             self.retry.pop(name, None)
 
     def status(self, drain):
+        # gate.json is also the agent's gate file: no build starts beside an exclusive job.
+        drain = drain or (self.on_demand and self.states[self.exclusive] == "busy")
         return {"time": time.time(), "drain": drain, "slots": {
             name: {"state": self.states[name], "since": self.since[name], "wanted": self.wanted[name],
                    "exclusive": name == self.exclusive}
@@ -234,6 +251,8 @@ class Gate:
 
     def release(self):
         """On a normal stop, do not leave build slots offline."""
+        if self.on_demand:
+            return
         if self.states.get(self.exclusive) == "busy":
             log("stopping while the exclusive slot runs a job; offline slots stay offline")
             return
@@ -449,7 +468,7 @@ def main():
         ready = True
         for name in args.names or slots:
             try:
-                state = Docker().state(name)
+                state = Docker().state(name, config["on_demand"] and name in config["shared"])
             except Unknown as error:
                 state = f"unknown ({error})"
             ready = ready and state in ("idle", "stopped")
