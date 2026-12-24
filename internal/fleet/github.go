@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -244,58 +243,71 @@ func (g *GitHub) Runners(ctx context.Context, scope string) ([]Runner, error) {
 	}
 	return nil, fmt.Errorf("runner pagination limit exceeded")
 }
+func (g *GitHub) runningJobs(ctx context.Context, repo string, run int64, attempt int, branch string) ([]Job, error) {
+	out := []Job{}
+	for page := 1; page <= 10; page++ {
+		var jobs struct {
+			Total int `json:"total_count"`
+			Jobs  []struct {
+				ID         int64  `json:"id"`
+				Name       string `json:"name"`
+				Status     string `json:"status"`
+				RunnerID   int64  `json:"runner_id"`
+				RunnerName string `json:"runner_name"`
+				URL        string `json:"html_url"`
+				Started    string `json:"started_at"`
+			} `json:"jobs"`
+		}
+		path := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100&page=%d", repo, run, attempt, page)
+		if err := g.get(ctx, path, &jobs); err != nil {
+			return nil, err
+		}
+		for _, j := range jobs.Jobs {
+			if j.Status == "in_progress" {
+				out = append(out, Job{ID: j.ID, RunID: run, Attempt: attempt, Repo: repo, Name: j.Name, Status: j.Status, RunnerID: j.RunnerID, RunnerName: j.RunnerName, Branch: branch, URL: j.URL, Started: j.Started})
+			}
+		}
+		if jobs.Total <= page*100 {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("job pagination limit exceeded")
+}
 func (g *GitHub) Jobs(ctx context.Context, repo string) ([]Job, error) {
 	if !ValidScope("repos/" + repo) {
 		return nil, fmt.Errorf("invalid repository")
 	}
 	out := []Job{}
-	// Explicitly bounded scan. Queue rows have no fabricated runner assignment.
+	// Only running jobs count. A run can be listed as queued while one of its
+	// jobs already runs, so both states are read. A long queue must not hide
+	// the running jobs, so only the newest 50 queued runs are looked at.
+	seen := map[int64]bool{}
 	for _, status := range []string{"in_progress", "queued"} {
 		var runs struct {
 			Total int `json:"total_count"`
 			Runs  []struct {
-				ID      int64 `json:"id"`
-				Attempt int   `json:"run_attempt"`
+				ID         int64  `json:"id"`
+				Attempt    int    `json:"run_attempt"`
+				HeadBranch string `json:"head_branch"`
 			} `json:"workflow_runs"`
 		}
-		if err := g.get(ctx, "/repos/"+repo+"/actions/runs?status="+url.QueryEscape(status)+"&per_page=20", &runs); err != nil {
+		if err := g.get(ctx, "/repos/"+repo+"/actions/runs?status="+status+"&per_page=50", &runs); err != nil {
 			return nil, err
 		}
-		if runs.Total > 20 {
-			return nil, fmt.Errorf("active run scan exceeds configured bound (20 per state)")
+		if status == "in_progress" && runs.Total > 50 {
+			return nil, fmt.Errorf("active run scan exceeds configured bound (50)")
 		}
 		for _, run := range runs.Runs {
-			for page := 1; page <= 10; page++ {
-				var jobs struct {
-					Total int `json:"total_count"`
-					Jobs  []struct {
-						ID         int64  `json:"id"`
-						Name       string `json:"name"`
-						Status     string `json:"status"`
-						RunnerID   int64  `json:"runner_id"`
-						RunnerName string `json:"runner_name"`
-						URL        string `json:"html_url"`
-						Started    string `json:"started_at"`
-					} `json:"jobs"`
-				}
-				path := fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/%d/jobs?per_page=100&page=%d", repo, run.ID, run.Attempt, page)
-				if err := g.get(ctx, path, &jobs); err != nil {
-					return nil, err
-				}
-				for _, j := range jobs.Jobs {
-					if j.Status == "in_progress" || j.Status == "queued" {
-						out = append(out, Job{ID: j.ID, RunID: run.ID, Attempt: run.Attempt, Repo: repo, Name: j.Name, Status: j.Status, RunnerID: j.RunnerID, RunnerName: j.RunnerName, URL: j.URL, Started: j.Started})
-						if len(out) > 2000 {
-							return nil, fmt.Errorf("active job count exceeds bound (2000)")
-						}
-					}
-				}
-				if jobs.Total <= page*100 {
-					break
-				}
-				if page == 10 {
-					return nil, fmt.Errorf("job pagination limit exceeded")
-				}
+			if seen[run.ID] {
+				continue // changed state between the two requests
+			}
+			seen[run.ID] = true
+			jobs, err := g.runningJobs(ctx, repo, run.ID, run.Attempt, run.HeadBranch)
+			if err != nil {
+				return nil, err
+			}
+			if out = append(out, jobs...); len(out) > 2000 {
+				return nil, fmt.Errorf("active job count exceeds bound (2000)")
 			}
 		}
 	}

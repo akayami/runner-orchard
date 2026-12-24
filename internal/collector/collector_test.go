@@ -107,7 +107,7 @@ func TestSlotsReport(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r := slotsReport(dir, now)
+		r := slotsReport(dir, nil, now)
 		// Whatever the files contain, the console must accept the report.
 		report := fleet.Report{Schema: 1, ID: "host-1", Name: "Host", OS: "linux", Arch: "x64", Cores: 4, Slots: r}
 		if err := fleet.New().Ingest(report); err != nil {
@@ -147,5 +147,36 @@ func TestSlotsReport(t *testing.T) {
 	}
 	if read("", `{"time":1799999600,"oldest_wait_seconds":0}`).Watchdog.Available {
 		t.Error("outdated watchdog reported as available")
+	}
+}
+
+func TestSlotsReportRunnerReferences(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gate.json"), []byte(
+		`{"time":1800000000,"drain":false,"slots":{"builder-1":{"state":"idle","since":1799999900,"wanted":"online","exclusive":false},"emulator-1":{"state":"stopped","since":1799999900,"wanted":"offline","exclusive":true}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runnerDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(runnerDir, ".runner"), []byte(`{"agentId":7,"gitHubUrl":"https://github.com/example"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := t.TempDir()
+	r := slotsReport(dir, map[string]string{"builder-1": runnerDir, "emulator-1": missing}, now)
+	if !r.Gate.Available {
+		t.Fatal("gate not available")
+	}
+	b := r.Gate.Slots["builder-1"]
+	if b.Runner == nil || b.Runner.ID != 7 || b.Runner.Scope != "orgs/example" || b.Exclusive {
+		t.Fatal("builder-1 reference wrong:", b)
+	}
+	e := r.Gate.Slots["emulator-1"]
+	if !e.Exclusive || e.Runner != nil {
+		t.Fatal("emulator-1 wrong:", e)
+	}
+	// A missing runner file only means no reference; the console must accept it.
+	report := fleet.Report{Schema: 1, ID: "host-1", Name: "Host", OS: "linux", Arch: "x64", Cores: 4, Slots: r}
+	if err := fleet.New().Ingest(report); err != nil {
+		t.Fatal("console rejects the report:", err)
 	}
 }

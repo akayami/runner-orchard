@@ -141,7 +141,8 @@ Then write `/etc/runner-orchard/collector.json` (synthetic values):
   "name": "linux-builder-1",
   "id_file": "/var/lib/runner-orchard/collector.id",
   "runner_dirs": ["/opt/orchard-runners/state/runner-1", "/opt/orchard-runners/state/runner-2"],
-  "slots_state_dir": "/var/lib/runner-orchard-slots"
+  "slots_state_dir": "/var/lib/runner-orchard-slots",
+  "slot_runners": {"builder-1": "/opt/orchard-runners/state/runner-1"}
 }
 ```
 
@@ -149,6 +150,11 @@ Then write `/etc/runner-orchard/collector.json` (synthetic values):
 watchdog state files written by `slotctl.py` from that directory and adds them
 to its report (see `docs/console.md` for the metrics and the update order).
 Missing, malformed or outdated files are reported as unavailable, never as healthy.
+`slot_runners` is optional too: it maps a gate slot name to that slot's runner
+directory, and the collector adds the slot's runner reference (from the
+directory's `.runner` file) to the report, so the console can show a runner as
+"off-by-gate" when the gate switched its slot off. A missing file only means
+no reference.
 
 Install `runner-orchard-collector.service`, `runner-orchard-update.service` and
 `runner-orchard-update.timer` (it runs as a locked `ci-runner`

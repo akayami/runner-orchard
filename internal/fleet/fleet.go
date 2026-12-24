@@ -74,6 +74,10 @@ type SlotState struct {
 	State   string  `json:"state"`
 	Wanted  string  `json:"wanted,omitempty"`
 	Seconds float64 `json:"seconds"`
+	// Runner references the GitHub runner of this slot, when the collector
+	// knows it; Exclusive marks the gate's exclusive slot.
+	Runner    *RunnerRef `json:"runner,omitempty"`
+	Exclusive bool       `json:"exclusive,omitempty"`
 }
 
 // LockStats summarises the host-lock watchdog.
@@ -119,15 +123,21 @@ type Point struct {
 	Disk   *Disk     `json:"disk,omitempty"`
 }
 type Runner struct {
-	Availability string   `json:"availability,omitempty"`
-	Scope        string   `json:"scope"`
-	ID           int64    `json:"id"`
-	Name         string   `json:"name"`
-	OS           string   `json:"os"`
-	Status       string   `json:"status"`
-	Busy         bool     `json:"busy"`
-	Labels       []string `json:"labels"`
-	HostID       string   `json:"host_id,omitempty"`
+	Availability string     `json:"availability,omitempty"`
+	Scope        string     `json:"scope"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	OS           string     `json:"os"`
+	Status       string     `json:"status"`
+	Busy         bool       `json:"busy"`
+	Labels       []string   `json:"labels"`
+	HostID       string     `json:"host_id,omitempty"`
+	Job          *RunnerJob `json:"job,omitempty"`
+	JobUnknown   string     `json:"job_unknown,omitempty"`
+	// Platform and SetHost are display-only hints from the console's
+	// runner_sets config for runners without labels.
+	Platform string `json:"platform,omitempty"`
+	SetHost  string `json:"set_host,omitempty"`
 }
 
 // GroupSnapshot is one scope's runner-group state from a single refresh:
@@ -146,8 +156,19 @@ type Job struct {
 	Status     string `json:"status"`
 	RunnerID   int64  `json:"runner_id"`
 	RunnerName string `json:"runner_name"`
+	Branch     string `json:"branch,omitempty"`
 	URL        string `json:"url"`
 	Started    string `json:"started"`
+}
+
+// RunnerJob is the job a busy runner is currently running, attached by the
+// console from the watched repositories.
+type RunnerJob struct {
+	Repository string `json:"repository"`
+	Name       string `json:"name"`
+	Branch     string `json:"branch,omitempty"`
+	Started    string `json:"started"`
+	URL        string `json:"url"`
 }
 type Source struct {
 	Updated *time.Time `json:"updated,omitempty"`
@@ -171,12 +192,13 @@ type State struct {
 	sources      map[string]Source
 	groups       map[string]GroupSnapshot
 	groupSources map[string]Source
+	busySince    map[string]map[int64]time.Time // scope -> runner id
 	now          func() time.Time
 	maxHosts     int
 }
 
 func New() *State {
-	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, groups: map[string]GroupSnapshot{}, groupSources: map[string]Source{}, now: time.Now, maxHosts: 128}
+	return &State{hosts: map[string]Host{}, history: map[string][]Point{}, runners: map[string][]Runner{}, jobs: map[string][]Job{}, sources: map[string]Source{}, groups: map[string]GroupSnapshot{}, groupSources: map[string]Source{}, busySince: map[string]map[int64]time.Time{}, now: time.Now, maxHosts: 128}
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
@@ -228,6 +250,9 @@ func (s *SlotsReport) Validate() error {
 			}
 			if math.IsNaN(slot.Seconds) || math.IsInf(slot.Seconds, 0) || slot.Seconds < 0 || slot.Seconds > 1e9 {
 				return errors.New("invalid slot seconds")
+			}
+			if slot.Runner != nil && (!ValidScope(slot.Runner.Scope) || slot.Runner.ID <= 0) {
+				return errors.New("invalid slot runner reference")
 			}
 		}
 		if src.Lock != nil {
@@ -327,6 +352,19 @@ func (s *State) Update(key string, runners []Runner, jobs []Job, err error) {
 	now := s.now().UTC()
 	s.sources[key] = Source{Updated: &now}
 	if runners != nil {
+		// Track since when each runner is busy, so the console can tell "job not
+		// known yet" from "no job watched". Rebuilt on every poll: short-lived
+		// runners must not accumulate.
+		since := map[int64]time.Time{}
+		for _, r := range runners {
+			if r.Busy {
+				since[r.ID] = now
+				if known, ok := s.busySince[key][r.ID]; ok {
+					since[r.ID] = known
+				}
+			}
+		}
+		s.busySince[key] = since
 		s.runners[key] = runners
 	}
 	if jobs != nil {
@@ -385,6 +423,11 @@ func availability(r Runner, host Host, source Source, now time.Time) string {
 	if !has("orchard-managed") {
 		return ""
 	}
+	// A slot the gate switched off is off-by-gate even while GitHub still
+	// shows the runner online; a busy runner is never off-by-gate.
+	if !r.Busy && offByGate(r, host, now) {
+		return "off-by-gate"
+	}
 	if source.Error != "" || source.Updated == nil || now.Sub(*source.Updated) > 90*time.Second || host.Power == nil || host.Power.AC == nil || now.Sub(host.Received) > 45*time.Second {
 		return "unknown"
 	}
@@ -413,6 +456,21 @@ func availability(r Runner, host Host, source Source, now time.Time) string {
 		return "ready"
 	}
 	return "waiting"
+}
+
+// offByGate reports whether the host's gate has switched this runner's slot off.
+func offByGate(r Runner, host Host, now time.Time) bool {
+	age := now.Sub(host.Received)
+	if host.Slots == nil || host.Slots.Gate == nil || !host.Slots.Gate.Available || age > hostFreshWindow ||
+		age.Seconds()+host.Slots.Gate.AgeSeconds > 90 {
+		return false
+	}
+	for _, slot := range host.Slots.Gate.Slots {
+		if slot.Runner != nil && slot.Runner.ID == r.ID && strings.EqualFold(slot.Runner.Scope, r.Scope) {
+			return slot.State == "stopped" && slot.Wanted != "online" || slot.State == "unknown" && slot.Wanted == "offline"
+		}
+	}
+	return false
 }
 
 // CapabilityDriftMargin is the minimum gap between the last successful
@@ -481,6 +539,12 @@ func (s *State) Snapshot() View {
 			refs[ref] = append(refs[ref], host.ID)
 		}
 	}
+	fresh := map[string]bool{}
+	for key, source := range s.sources {
+		source.Stale = source.Error != "" || source.Updated == nil || now.Sub(*source.Updated) > 90*time.Second
+		v.Sources[key] = source
+		fresh[key] = !source.Stale
+	}
 	for key, list := range s.runners {
 		for _, r := range list {
 			matches := refs[RunnerRef{r.Scope, r.ID}]
@@ -488,15 +552,14 @@ func (s *State) Snapshot() View {
 				r.HostID = matches[0]
 			}
 			r.Availability = availability(r, s.hosts[r.HostID], s.sources[key], now)
+			if r.Busy {
+				s.attachJob(&r, key, fresh, now)
+			}
 			v.Runners = append(v.Runners, r)
 		}
 	}
 	for _, list := range s.jobs {
 		v.Jobs = append(v.Jobs, list...)
-	}
-	for key, source := range s.sources {
-		source.Stale = source.Error != "" || source.Updated == nil || now.Sub(*source.Updated) > 90*time.Second
-		v.Sources[key] = source
 	}
 	sort.Slice(v.Hosts, func(i, j int) bool { return v.Hosts[i].Name < v.Hosts[j].Name })
 	sort.Slice(v.Runners, func(i, j int) bool {
@@ -504,6 +567,45 @@ func (s *State) Snapshot() View {
 	})
 	return v
 }
+
+// attachJob fills the job of a busy runner from the watched repositories of its
+// organization, or says why it is not known. The caller holds the lock.
+func (s *State) attachJob(r *Runner, runnerKey string, fresh map[string]bool, now time.Time) {
+	r.JobUnknown = "not-watched"
+	org, ok := strings.CutPrefix(r.Scope, "orgs/")
+	if !ok {
+		return
+	}
+	prefix := strings.ToLower("jobs/" + org + "/")
+	watched, pending := false, false
+	var best *Job
+	for key := range s.sources { // also repositories whose first poll failed
+		if !strings.HasPrefix(strings.ToLower(key), prefix) {
+			continue
+		}
+		watched = true
+		if !fresh[key] {
+			pending = true
+			continue
+		}
+		for i := range s.jobs[key] {
+			j := &s.jobs[key][i]
+			if j.Status == "in_progress" && j.RunnerID == r.ID && (best == nil || j.Started > best.Started) {
+				best = j
+			}
+		}
+	}
+	if best != nil {
+		r.JobUnknown = ""
+		r.Job = &RunnerJob{Repository: best.Repo, Name: best.Name, Branch: best.Branch, Started: best.Started, URL: best.URL}
+		return
+	}
+	since, seen := s.busySince[runnerKey][r.ID]
+	if watched && (pending || seen && now.Sub(since) < 90*time.Second) {
+		r.JobUnknown = "pending"
+	}
+}
+
 func (s *State) History(id string, minutes int) ([]Point, error) {
 	if minutes < 1 || minutes > 120 {
 		return nil, errors.New("minutes must be between 1 and 120")

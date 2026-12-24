@@ -87,9 +87,9 @@ user service manager. No Linux kernel battery/lid inference is attempted.
 - In-memory history retains up to 480 reports per host, at most two hours.
   Hosts are capped at 128. Server restart loses this history; live snapshots
   repopulate through polling and collector reports. No disk is written by serve.
-- GitHub scans are bounded at 2,000 runners per scope, 20 active/queued runs per
-  repository per state, and 1,000 jobs per run. Exceeding a bound produces a
-  visible source error. Inventory and jobs share the configured polling interval.
+- GitHub scans are bounded at 2,000 runners per scope, 50 runs in progress per
+  repository, and 1,000 jobs per run; of queued runs only the newest 50 are read. Only running jobs are kept. Exceeding a bound produces a visible
+  source error. Inventory and jobs share the configured polling interval.
 - ARC runners only appear while GitHub reports them. This version does not infer
   pool health or scaled-to-zero state and does not map pods to Kubernetes nodes.
 - The browser refreshes every ten seconds. Its no-data messages are intentional,
@@ -116,6 +116,21 @@ POST /api/enrollment/{id}/approve or /claim completes its setup handoff.
 MCP speaks the official SDK's
 protocol, not a custom approximation. /healthz checks the server process, not
 GitHub availability; adapter errors are visible in /api/state and MCP.
+
+Runner activity is a fleet view, not a CI queue view: a busy runner shows the
+job it is running (repository, name, branch, start time) when a watched
+repository of its organization reports an in-progress job for it from a
+non-stale source; the newest started job wins. Without one, the runner shows
+why: "busy, repository not watched" or "busy, job not known yet" (a stale or
+errored source, or busy for less than 90 seconds). A runner whose slot the
+gate switched off shows "off-by-gate" even while GitHub still reports it
+online; this needs the `orchard-managed` label and the slot's directory in both
+`runner_dirs` and `slot_runners`. The console config `runner_sets` adds display-only platform and host
+hints for label-less runners matching a scope and name prefix; it is never
+used for drift. Update order: the console first, on every host. An older console
+rejects whole reports from a newer collector with slot data. Then the collector
+and `slotctl.py`, then `slot_runners`, because an older collector does not start
+with that key.
 
 The server requires an allowed_hosts list and validates browser Origin. Requests
 are size/concurrency/rate bounded. Put all routes behind private ingress/network
