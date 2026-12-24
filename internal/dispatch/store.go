@@ -124,9 +124,11 @@ func (s *Store) Hosts(ctx context.Context) ([]HostStatus, error) {
 // PollTurn keeps the pods apart: it returns 0 and starts the caller's turn when
 // no pod began a poll within gap, else how long to wait. No pod owns the turn, so
 // one that is alone simply keeps its own interval.
+// A time well in the future means that the database clock was set back.
 func (s *Store) PollTurn(ctx context.Context, plan string, gap time.Duration) (time.Duration, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO polls VALUES ($1, clock_timestamp())
-		ON CONFLICT (plan) DO UPDATE SET last = excluded.last WHERE polls.last <= excluded.last - $2::interval`, plan, gap)
+		ON CONFLICT (plan) DO UPDATE SET last = excluded.last WHERE polls.last <= excluded.last - $2::interval
+		OR polls.last > excluded.last + interval '1 minute'`, plan, gap)
 	if err != nil || tag.RowsAffected() == 1 {
 		return 0, err
 	}

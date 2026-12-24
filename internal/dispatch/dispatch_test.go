@@ -668,4 +668,10 @@ func TestPodsTakeTurns(t *testing.T) {
 	if (got[0] == 0) == (got[1] == 0) {
 		t.Fatal(got)
 	}
+	if _, err := a.pool.Exec(ctx, `UPDATE polls SET last = last + interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	if turn(b) != 0 {
+		t.Fatal("stuck after the clock was set back")
+	}
 }
