@@ -25,6 +25,8 @@ inspect)
   [ -f "$d/stdin" ] && echo "running|7" || echo "created|7" ;;
 top) printf 'PID COMMAND\n1 docker-init\n9 Runner.Worker\n' ;;
 start)
+  # As the real one: "docker start" has few flags.
+  for a in "$@"; do case "$a" in --attach|--interactive|-a|-i) ;; -*) echo "unknown flag: $a" >&2; exit 125 ;; esac; done
   case "$FAKE_MODE" in
   fail) echo "boom" >&2; exit 1 ;;
   esac
@@ -76,7 +78,7 @@ func TestCLI(t *testing.T) {
 	args := read(t, dir+"/args")
 	if strings.Contains(args, "synthetic-jit") ||
 		!strings.Contains(args, "compose -f a.yaml -f b.yaml --env-file .env up --no-start --force-recreate --no-deps runner-1 7\n") ||
-		!strings.Contains(args, "start --attach --interactive --sig-proxy=false box") {
+		!strings.Contains(args, "start --attach --interactive box") {
 		t.Fatal(args)
 	}
 	status, label, err := c.Inspect(ctx, "box")
