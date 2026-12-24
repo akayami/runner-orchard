@@ -131,6 +131,7 @@ type Runner struct {
 	Status       string     `json:"status"`
 	Busy         bool       `json:"busy"`
 	Labels       []string   `json:"labels"`
+	SingleUse    bool       `json:"single_use,omitempty"` // registered for one job (JIT)
 	HostID       string     `json:"host_id,omitempty"`
 	Job          *RunnerJob `json:"job,omitempty"`
 	JobUnknown   string     `json:"job_unknown,omitempty"`

@@ -532,3 +532,33 @@ func TestCapabilityLabelReason(t *testing.T) {
 		t.Fatal("eligible not unknown:", got)
 	}
 }
+
+func TestSingleUseRunners(t *testing.T) {
+	label := func(name, kind string) string { return `{"name":"` + name + `","type":"` + kind + `"}` }
+	runner := func(id, name string, labels ...string) string {
+		return `{"id":` + id + `,"name":"` + name + `","os":"Linux","status":"online","labels":[` + strings.Join(labels, ",") + `]}`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"total_count":4,"runners":[` + strings.Join([]string{
+			runner("1", "jit", label("self-hosted", "read-only"), label("X64", "read-only"), label("linux-build", "read-only")),
+			runner("2", "static", label("self-hosted", "read-only"), label("linux-build", "custom")),
+			runner("3", "defaults", label("self-hosted", "read-only"), label("Linux", "read-only")),
+			runner("4", "untyped", `{"name":"linux-build"}`)}, ",") + `]}`))
+	}))
+	defer server.Close()
+	g := NewGitHub(func() string { return "" })
+	g.Base = server.URL
+	polled, err := g.Runners(context.Background(), "orgs/example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range Drift(DriftInput{Polled: polled, Declared: []DeclaredRunner{{Scope: "orgs/example", Name: "gone", Host: "h", Labels: []string{"x"}}}, Fresh: map[string]bool{"orgs/example": true}}) {
+		got[f.Runner] = f.Kind
+	}
+	for name, kind := range map[string]string{"jit": "ephemeral", "static": "undeclared", "defaults": "undeclared", "untyped": "undeclared", "gone": "missing"} {
+		if got[name] != kind {
+			t.Errorf("%s: got %q want %q", name, got[name], kind)
+		}
+	}
+}
