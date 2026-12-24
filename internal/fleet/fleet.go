@@ -66,6 +66,37 @@ type Report struct {
 	Runners        []RunnerRef   `json:"runners"`
 	Drained        *bool         `json:"drained,omitempty"`
 	ServiceHealthy *bool         `json:"service_healthy,omitempty"`
+	Slots          *SlotsReport  `json:"slots,omitempty"`
+}
+
+// SlotState is one runner slot's gate state.
+type SlotState struct {
+	State   string  `json:"state"`
+	Wanted  string  `json:"wanted,omitempty"`
+	Seconds float64 `json:"seconds"`
+}
+
+// LockStats summarises the host-lock watchdog.
+type LockStats struct {
+	OldestWaitSeconds float64 `json:"oldest_wait_seconds"`
+	Waiting           int     `json:"waiting"`
+	Orphans           int     `json:"orphans"`
+	Unsure            int     `json:"unsure"`
+}
+
+// SlotSource is one slots state file (gate or watchdog). A missing,
+// unreadable or malformed file is reported as unavailable, never healthy.
+type SlotSource struct {
+	Available  bool                 `json:"available"`
+	AgeSeconds float64              `json:"age_seconds"`
+	Slots      map[string]SlotState `json:"slots,omitempty"`
+	Lock       *LockStats           `json:"lock,omitempty"`
+}
+
+// SlotsReport carries the optional slot state of a host.
+type SlotsReport struct {
+	Gate     *SlotSource `json:"gate,omitempty"`
+	Watchdog *SlotSource `json:"watchdog,omitempty"`
 }
 type Host struct {
 	Report
@@ -155,6 +186,64 @@ func ValidScope(s string) bool { return len(s) <= 256 && scope.MatchString(s) }
 func finite(p *float64) bool {
 	return p == nil || (!math.IsNaN(*p) && !math.IsInf(*p, 0) && *p >= 0 && *p <= 100)
 }
+
+var slotName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
+
+// Validate strictly checks the optional slots object. Reports without it stay
+// valid; a malformed one is rejected.
+func (s *SlotsReport) Validate() error {
+	if s == nil {
+		return nil
+	}
+	for _, src := range []*SlotSource{s.Gate, s.Watchdog} {
+		if src == nil {
+			continue
+		}
+		if math.IsNaN(src.AgeSeconds) || math.IsInf(src.AgeSeconds, 0) || src.AgeSeconds < 0 || src.AgeSeconds > 1e9 {
+			return errors.New("invalid slot source age")
+		}
+		if !src.Available {
+			// Unavailable sources carry no data and are never healthy.
+			if len(src.Slots) > 0 || src.Lock != nil {
+				return errors.New("unavailable slot source carries data")
+			}
+			continue
+		}
+		if len(src.Slots) > 16 {
+			return errors.New("too many slots")
+		}
+		for name, slot := range src.Slots {
+			if !slotName.MatchString(name) {
+				return errors.New("invalid slot name")
+			}
+			switch slot.State {
+			case "idle", "busy", "stopped", "unknown":
+			default:
+				return errors.New("invalid slot state")
+			}
+			switch slot.Wanted {
+			case "", "online", "offline":
+			default:
+				return errors.New("invalid slot wanted")
+			}
+			if math.IsNaN(slot.Seconds) || math.IsInf(slot.Seconds, 0) || slot.Seconds < 0 || slot.Seconds > 1e9 {
+				return errors.New("invalid slot seconds")
+			}
+		}
+		if src.Lock != nil {
+			l := src.Lock
+			if math.IsNaN(l.OldestWaitSeconds) || math.IsInf(l.OldestWaitSeconds, 0) || l.OldestWaitSeconds < 0 || l.OldestWaitSeconds > 1e9 {
+				return errors.New("invalid lock wait")
+			}
+			for _, n := range []int{l.Waiting, l.Orphans, l.Unsure} {
+				if n < 0 || n > 1e6 {
+					return errors.New("invalid lock count")
+				}
+			}
+		}
+	}
+	return nil
+}
 func (s *State) Ingest(r Report) error { return s.IngestVersion(r, "") }
 
 // IngestVersion records a report together with the reporting collector's
@@ -190,6 +279,9 @@ func (s *State) IngestVersion(r Report, collectorVersion string) error {
 		if !ValidScope(ref.Scope) || ref.ID <= 0 {
 			return errors.New("invalid runner reference")
 		}
+	}
+	if err := r.Slots.Validate(); err != nil {
+		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

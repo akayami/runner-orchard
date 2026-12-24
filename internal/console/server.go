@@ -201,6 +201,7 @@ func Handler(state *fleet.State, config Config, github ...*fleet.GitHub) http.Ha
 			if h.Disk != nil {
 				fmt.Fprintf(w, "orchard_host_disk_free_bytes{host=%q} %d\n", h.ID, h.Disk.Free)
 			}
+			writeSlotMetrics(w, h)
 		}
 	})
 	mcpServer := NewMCP(state, config)
