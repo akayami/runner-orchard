@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -129,6 +130,11 @@ func (d *Dispatcher) poll(w http.ResponseWriter, r *http.Request) {
 		}
 		unavailable(w, "agent poll", err)
 		return
+	}
+	if in.Ready && slices.ContainsFunc(in.Slots, func(s SlotReport) bool { return s.State == "free" }) {
+		if err := d.refill(ctx); err != nil {
+			log.Printf("refill: %v", err)
+		}
 	}
 	for end := time.Now().Add(LongPoll); in.Ready; {
 		for time.Now().Before(end) && !d.stopping() { // the agent waits at most 60 s
