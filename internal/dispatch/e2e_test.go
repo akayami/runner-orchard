@@ -35,6 +35,7 @@ top)
 compose)
   put "box-$last" "created|$ORCHARD_DISPATCH" ;;
 start)
+  for a in "$@"; do case "$a" in --attach|--interactive|-a|-i) ;; -*) exit 125 ;; esac; done
   IFS= read -r line
   echo "$line" >>"$d/$last.stdin"
   IFS='|' read -r _ id <"$d/$last"

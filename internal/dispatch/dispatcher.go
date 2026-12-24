@@ -313,6 +313,10 @@ func (d *Dispatcher) removeRunner(ctx context.Context, x Dispatch) (busy, gone b
 	if errors.Is(err, fleet.ErrRunnerBusy) {
 		return true, false, nil
 	}
+	if errors.Is(err, fleet.ErrRunnerMissing) {
+		// It ran a job that was too short to be seen running.
+		return false, true, d.store.RanUnseen(ctx, x.ID)
+	}
 	return false, err == nil, err
 }
 
@@ -377,7 +381,7 @@ func (d *Dispatcher) kubernetes(ctx context.Context) error {
 		case x.State == Running && (!found || job.Finished):
 			err = errors.Join(err, d.store.End(ctx, x.ID, Running, Done, "", false))
 		case x.State != Running && found && job.Finished:
-			err = errors.Join(err, d.store.End(ctx, x.ID, x.State, Failed, "ended before a job was seen", false))
+			err = errors.Join(err, d.store.End(ctx, x.ID, x.State, Failed, unseen, false))
 		}
 	}
 	ended := []int64{}

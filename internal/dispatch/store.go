@@ -324,9 +324,9 @@ func (s *Store) Report(ctx context.Context, r PollRequest) (stop []int64, err er
 		// running; when it is done, it also left the queue and is not sent again.
 		if _, err := tx.Exec(ctx, `UPDATE dispatches SET
 			state = CASE state WHEN 'running' THEN 'done' ELSE 'failed' END,
-			reason = CASE state WHEN 'running' THEN '' ELSE 'ended before a job was seen' END,
+			reason = CASE state WHEN 'running' THEN '' ELSE $3 END,
 			changed = clock_timestamp(), ended = clock_timestamp()
-			WHERE host = $1 AND state IN ('claimed', 'running') AND slot = ANY($2)`, r.Host, free); err != nil {
+			WHERE host = $1 AND state IN ('claimed', 'running') AND slot = ANY($2)`, r.Host, free, unseen); err != nil {
 			return err
 		}
 		if !r.Ready {
@@ -428,6 +428,14 @@ func (s *Store) Leftover(ctx context.Context) ([]Dispatch, error) {
 
 func (s *Store) RunnerGone(ctx context.Context, id int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET runner_gone = true WHERE id = $1`, id)
+	return err
+}
+
+const unseen = "ended before a job was seen"
+
+// RanUnseen corrects a dispatch that looked failed although its runner had a job.
+func (s *Store) RanUnseen(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET state = 'done', reason = '' WHERE id = $1 AND state = 'failed' AND reason = $2`, id, unseen)
 	return err
 }
 

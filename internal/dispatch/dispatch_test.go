@@ -126,6 +126,9 @@ func (g *fakeGitHub) DeleteRunner(_ context.Context, _ string, id int64) error {
 	if g.busy[id] {
 		return fleet.ErrRunnerBusy
 	}
+	if g.names[id] == "" {
+		return fleet.ErrRunnerMissing
+	}
 	delete(g.names, id)
 	return nil
 }
@@ -674,4 +677,26 @@ func TestPodsTakeTurns(t *testing.T) {
 	if turn(b) != 0 {
 		t.Fatal("stuck after the clock was set back")
 	}
+}
+
+func TestShortJobIsNotAFailure(t *testing.T) {
+	r := newRig(t)
+	r.online(free("one"), free("two"))
+	r.queue(1)
+	r.poll()
+	r.report(0, true, free("one"), free("two"))
+	r.github.set(func() { delete(r.github.names, 101) }) // GitHub: it ran a job
+	r.online(free("one"), free("two"))
+	r.want("1:fast/one:failed")
+	r.later("30 seconds")
+	r.reconcile()
+	r.want("1:fast/one:done")
+	// One that is still registered really had no job.
+	r.queue(2)
+	r.poll()
+	r.report(0, true, free("one"), free("two"))
+	r.online(free("one"), free("two"))
+	r.later("30 seconds")
+	r.reconcile()
+	r.want("1:fast/one:done 2:fast/one:failed")
 }

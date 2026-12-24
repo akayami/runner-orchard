@@ -128,9 +128,10 @@ func (c *CLI) Create(ctx context.Context, service string, env []string) error {
 
 // Start attaches only long enough to hand over the line, then ends the client;
 // the container keeps running. The line goes to stdin and nowhere else, and the
-// client's output is discarded so it cannot reach a log or an error.
+// client's output is discarded so it cannot reach a log or an error. The client
+// forwards signals to the container, so it is only ever ended with SIGKILL.
 func (c *CLI) Start(ctx context.Context, container, line string) error {
-	cmd := exec.Command("docker", "start", "--attach", "--interactive", "--sig-proxy=false", container)
+	cmd := exec.Command("docker", "start", "--attach", "--interactive", container)
 	cmd.WaitDelay = time.Second
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
