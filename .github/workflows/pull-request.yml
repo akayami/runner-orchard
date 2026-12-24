@@ -1,0 +1,57 @@
+name: Pull request
+# Checks every pull request, also from forks: read-only, no secrets, and only on
+# GitHub-hosted runners. Never run pull requests of a public repository on
+# self-hosted runners.
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with: {go-version-file: go.mod}
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l cmd internal)
+          if [ -n "$unformatted" ]; then gofmt -d cmd internal; exit 1; fi
+      - run: go vet ./...
+      - run: GOOS=windows go vet ./...
+      - run: go test -race ./...
+      - name: Cross-compile server and collectors
+        run: |
+          for target in linux/arm64 linux/amd64 darwin/arm64 darwin/amd64 windows/amd64; do
+            echo "$target"
+            CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" go build -trimpath -o /dev/null ./cmd/orchard
+          done
+  python:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: python3 -m unittest discover -s macos -p 'test_*.py'
+      - run: python3 -m unittest discover -s linux -p 'test_*.py'
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: shellcheck
+        run: git grep -lE '^#!.*\b(ba)?sh\b' | xargs shellcheck
+      - name: Compose files
+        run: |
+          docker compose -f linux/compose.yaml --env-file linux/.env.example config --quiet
+          docker compose -f compose.yaml config --quiet
+      - name: Host lock
+        run: bash linux/test_host_lock.sh
+      - name: Console script syntax
+        run: node --check internal/console/web/app.js
