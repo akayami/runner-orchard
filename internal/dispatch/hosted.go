@@ -24,9 +24,9 @@ import (
 
 // Hosted are the settings of the github host.
 type Hosted struct {
-	Off      bool   `json:"off,omitempty"` // takes the host out without a new plan
-	Workflow string `json:"workflow"`      // file name, in every repository of the host
-	Ref      string `json:"ref"`           // branch the workflow is started from
+	Disabled bool   `json:"disabled,omitempty"` // takes the host out without a new plan
+	Workflow string `json:"workflow"`           // file name, in every repository of the host
+	Ref      string `json:"ref"`                // branch the workflow is started from
 	// Per repository: RSA public key, base64 DER (PKIX). Not secret.
 	PublicKeys    map[string]string `json:"public_keys"`
 	MonthLimitUSD float64           `json:"month_limit_usd"`
@@ -143,7 +143,7 @@ func (p Plan) hosted() *Host {
 // hostedState decides from the stored usage report and our own dispatches.
 func (s *Store) hostedState(ctx context.Context, q querier, host string, now time.Time) (HostedState, error) {
 	c := s.hosted
-	if c == nil || c.Off {
+	if c == nil || c.Disabled {
 		return HostedState{State: HostedOff, Reason: "switched off"}, nil
 	}
 	v := HostedState{State: HostedUnusable, Reason: "no usage report", MonthLimitUSD: c.MonthLimitUSD, DayLimitUSD: c.DayLimitUSD}
@@ -246,7 +246,7 @@ func (s *Store) ClaimHosted(ctx context.Context, id int64) (*Dispatch, error) {
 // usage reads the organization's usage report, one pod at a time. When it fails,
 // the stored one grows old and the host cannot be used.
 func (d *Dispatcher) usage(ctx context.Context) error {
-	if d.config.Hosted == nil || d.config.Hosted.Off {
+	if d.config.Hosted == nil || d.config.Hosted.Disabled {
 		return nil
 	}
 	wait, err := d.store.PollTurn(ctx, "usage:github", usageEvery)
@@ -306,7 +306,7 @@ func (d *Dispatcher) machines(ctx context.Context) error {
 }
 
 func (d *Dispatcher) startMachine(ctx context.Context, host Host, x Dispatch) error {
-	if d.config.Hosted.Off {
+	if d.config.Hosted.Disabled {
 		return d.store.End(ctx, x.ID, Reserved, Cancelled, "switched off", false)
 	}
 	mine, err := d.store.ClaimHosted(ctx, x.ID)

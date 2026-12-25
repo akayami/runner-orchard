@@ -20,7 +20,7 @@
     }
   },
   "github_hosted": {
-    "off": false,
+    "disabled": false,
     "workflow": "orchard-runner.yml",
     "ref": "main",
     "public_keys": {"example-org/app": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAq/RcVgDdpXXRXeSZvb9cmlOrPCZCWwKoiGsRoJi5n57qYwTwK9/Rg20f8RpmwhGiR0SlGtQFQVWwA1f2lcDVtIh83h67e5V8LMxA89JJxGyugaN/P4DnN4CKfbzmuGs4oqZwVhvrJqmbwODC6G/rQM73W4EqQChXl5ycsh41faKiJyTqVinMFBot3yWDFbqylOaW+qygHXW2y0orUmeAOOHcqZsJHOC25rAUZxh3RQb2xn2UWbdvX3NDJZVP9EnlNbEV1HjIq5zo1kMyX99nbZzR3r8DK1TXNan745lzAUqKmkBObrjginTKtBvUnpTio3dma1QAEWCew2T7vp4iz7EEz02UG9d+iOtENYas06mPy2o0w9N1G/oUFhYcxKMAE5E8GchpkAD9duoLUc1TCOrfol5IcdDX3qt2JLua2eP85QjFJcM9X0nQGJfce+dEr123kwTVdK9N2aJF9XqJ+C6xO0X/9YMez1OkUpSwLhTfcG5gkiZvwV0kcpbnbXylAgMBAAE="},

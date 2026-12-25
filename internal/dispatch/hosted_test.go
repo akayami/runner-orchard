@@ -369,7 +369,7 @@ func TestHostedAllowance(t *testing.T) {
 		t.Fatal(v)
 	}
 	for _, p := range r.pods {
-		p.config.Hosted.Off = true
+		p.config.Hosted.Disabled = true
 	}
 	if v := r.hostedState(); v.State != HostedOff {
 		t.Fatal(v)
@@ -402,7 +402,7 @@ func TestHostedSwitchedOffBeforeTheStart(t *testing.T) {
 	r := hostedRig(t)
 	r.spent(0, 0, 0)
 	r.waited(1)
-	r.pods[0].config.Hosted.Off = true // shared by both pods
+	r.pods[0].config.Hosted.Disabled = true // shared by both pods
 	r.reconcile()
 	r.want("1:github/a:cancelled")
 	if len(r.github.names)+len(r.github.started) != 0 {

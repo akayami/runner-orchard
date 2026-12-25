@@ -76,16 +76,18 @@ the repository's private key.
 
 The settings live in `github_hosted`: `workflow`, `ref`, `public_keys` (per
 repository, base64 DER RSA public key, at least 3072 bits), `day_limit_usd` and
-`month_limit_usd` (0 < day ≤ month ≤ 1000), and `off` to take the host out
+`month_limit_usd` (0 < day ≤ month ≤ 1000), and `disabled` to take the host out
 without a new plan. The dispatcher reads the organization's Actions usage report
 every 5 minutes; a report older than 30 minutes is no report.
 
 The host is in one of four states: `available`; `used up` when the day or month
 limit would be crossed by one more machine; `cannot be used` without a fresh
-usage report or for an hour after three failed starts in a row; and `off`. A tier with `only_without` naming this host is
-used only while it is `used up`, `cannot be used` or `off`. A job waits for a
-tier by its `overflow_delay_seconds` (see above); forks are never placed on
-GitHub's machines.
+usage report or for an hour after three failed starts in a row; and `off`. A tier
+with `only_without` naming this host is used only while it is `used up`, `cannot
+be used` or `off`. A job waits for a tier by its `overflow_delay_seconds` (see
+above); forks are never placed on GitHub's machines. Give the host's slots a
+runner group that only their repositories may use: a runner takes any matching
+job its group allows, and a job on the machine could get at the private key.
 
 The credential needs `Actions: write` on the repositories (to start the
 workflow) and `Administration: read` on the organization (for
