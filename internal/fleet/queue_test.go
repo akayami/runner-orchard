@@ -417,7 +417,7 @@ func TestActionsUsage(t *testing.T) {
 	// Linux, macOS and Windows minutes, storage and another product left out.
 	items := `{"usageItems":[` +
 		`{"date":"2026-12-25T21:21:44Z","product":"actions","sku":"Actions Linux","unitType":"Minutes","grossAmount":0.17},` +
-		`{"date":"2026-12-25T10:00:00Z","product":"Actions","sku":"Actions macOS","unitType":"minutes","grossAmount":0.08},` +
+		`{"date":"2026-12-25","product":"Actions","sku":"Actions macOS","unitType":"minutes","grossAmount":0.08},` +
 		`{"date":"2026-12-24T08:00:00Z","product":"actions","sku":"Actions Windows","unitType":"Minutes","grossAmount":0.05},` +
 		`{"date":"2026-12-25T09:00:00Z","product":"actions","sku":"Actions Storage","unitType":"GB-hrs","grossAmount":9.99},` +
 		`{"date":"2026-12-25T09:00:00Z","product":"codespaces","unitType":"Minutes","grossAmount":7.77}]}`

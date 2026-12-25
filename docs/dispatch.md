@@ -84,7 +84,9 @@ The host is in one of four states: `available`; `used up` when the day or month
 limit would be crossed by one more machine; `cannot be used` without a fresh
 usage report or for an hour after three failed starts in a row; and `off`. A tier
 with `only_without` naming this host is used only while it is `used up`, `cannot
-be used` or `off`. A job waits for a tier by its `overflow_delay_seconds` (see
+be used` or `off`; jobs of repositories without a github slot use it as if there
+were no such host. A job that this host could take waits for that tier as long as
+it would for this host, if that is longer. A job waits for a tier by its `overflow_delay_seconds` (see
 above); forks are never placed on GitHub's machines. Give the host's slots a
 runner group that only their repositories may use: a runner takes any matching
 job its group allows, and a job on the machine could get at the private key.

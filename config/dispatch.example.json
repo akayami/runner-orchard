@@ -57,7 +57,7 @@
     "tiers": [
       {"name": "fast", "hosts": ["linux-builder-1"]},
       {"name": "github", "hosts": ["github"], "overflow_delay_seconds": 600},
-      {"name": "overflow", "hosts": ["cluster"], "overflow_delay_seconds": 600, "only_without": "github"}
+      {"name": "overflow", "hosts": ["cluster"], "overflow_delay_seconds": 60, "only_without": "github"}
     ]
   }
 }

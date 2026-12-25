@@ -3,6 +3,7 @@ package dispatch
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -281,9 +282,20 @@ func (in Input) place(job Job, taken, exclusive map[string]bool, skipAvoid bool)
 // delay is how long a job waits before it may use tier i. The configured time
 // counts only while a live host of an earlier tier serves the job. Without one
 // there is no wait, but jobs that could go to GitHub's machines, which cost
-// money, still sit out a short restart of our own.
+// money, still sit out a short restart of our own. In a tier used only without
+// the github host, such jobs wait as long as they would for that host; the jobs
+// of other repositories keep the tier's own time.
 func (in Input) delay(i int, job Job) time.Duration {
-	delay := time.Duration(in.Plan.Tiers[i].OverflowDelaySeconds) * time.Second
+	tier := in.Plan.Tiers[i]
+	seconds := tier.OverflowDelaySeconds
+	if g := in.host(tier.OnlyWithout); g != nil && serves(*g, job) {
+		for _, t := range in.Plan.Tiers {
+			if slices.Contains(t.Hosts, g.Name) {
+				seconds = max(seconds, t.OverflowDelaySeconds)
+			}
+		}
+	}
+	delay := time.Duration(seconds) * time.Second
 	if in.servesInTiers(in.Plan.Tiers[:i], job) {
 		return delay
 	}

@@ -36,6 +36,7 @@ type Hosted struct {
 const (
 	hostedMinuteUSD = 0.006            // a standard Linux machine
 	hostedTypical   = 20.0             // minutes assumed for a machine that still runs
+	hostedLongest   = 65               // minutes; the workflow ends then
 	hostedStart     = 5 * time.Minute  // from the request to a job on the runner
 	usageEvery      = 5 * time.Minute  // between two readings of the usage report
 	usageFresh      = 30 * time.Minute // an older report is no report
@@ -163,10 +164,11 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	// Our own machines of this month. Those that run, or ended just now, are not in
 	// the report yet. The others are a lower bound, in case it is late. An ended
 	// dispatch whose runner is still registered may run too: a start can succeed
-	// although the answer was lost.
-	rows, err := q.Query(ctx, `SELECT created, extract(epoch FROM coalesce(ended, $2) - created)::float8 / 60,
-		ended IS NULL OR NOT runner_gone, coalesce(ended, $2) > $3 FROM dispatches
-		WHERE host = $1 AND (ended IS NULL OR claimed_at IS NOT NULL) AND created > $2 - interval '32 days'`, host, now, read.Add(-usageLag))
+	// although the answer was lost. Cleanup looks at such a runner until it is gone,
+	// so next_check tells how long it ran.
+	rows, err := q.Query(ctx, `SELECT created, extract(epoch FROM until - created)::float8 / 60, ended IS NULL OR NOT runner_gone, until > $3
+		FROM (SELECT *, CASE WHEN ended IS NULL THEN $2 ELSE greatest(ended, next_check) END AS until FROM dispatches
+			WHERE host = $1 AND (ended IS NULL OR claimed_at IS NOT NULL) AND created > $2 - interval '32 days') d`, host, now, read.Add(-usageLag))
 	if err != nil {
 		return v, err
 	}
@@ -177,7 +179,7 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 		if running {
 			minutes = max(minutes, hostedTypical)
 		}
-		cost := math.Ceil(minutes) * hostedMinuteUSD
+		cost := math.Ceil(min(minutes, hostedLongest)) * hostedMinuteUSD
 		if running || recent {
 			pending += cost
 		}

@@ -78,7 +78,7 @@ func hostedPlan() Plan {
 		{Name: "cluster", Kind: KindKubernetes, Slots: []Slot{slot("pod", "build", "heavy", "cluster")}}},
 		Tiers: []Tier{{Name: "first", Hosts: []string{"desk"}}, {Name: "second", Hosts: []string{"laptop"}},
 			{Name: "github", Hosts: []string{"github"}, OverflowDelaySeconds: 600},
-			{Name: "cluster", Hosts: []string{"cluster"}, OverflowDelaySeconds: 600, OnlyWithout: "github"}}}
+			{Name: "cluster", Hosts: []string{"cluster"}, OverflowDelaySeconds: 60, OnlyWithout: "github"}}}
 }
 
 func TestHostedTiers(t *testing.T) {
@@ -139,6 +139,45 @@ func TestHostedTiers(t *testing.T) {
 				t.Errorf("why: %q", why)
 			}
 		})
+	}
+}
+
+// A repository that is not set up for GitHub keeps the last tier as before.
+func TestHostedOtherRepository(t *testing.T) {
+	now := time.Now()
+	plan := hostedPlan()
+	for i, h := range plan.Hosts {
+		if h.Kind != KindGitHub {
+			for j := range h.Slots {
+				plan.Hosts[i].Slots[j].Repositories = []string{"example/app", "example/other"}
+			}
+		}
+	}
+	busy := []Dispatch{{Host: "desk", Slot: "one", State: Running}, {Host: "laptop", Slot: "one", State: Running}}
+	for _, c := range []struct {
+		live   string
+		label  string
+		waited time.Duration
+		want   int
+	}{
+		{"desk laptop", "build", 59 * time.Second, 0},
+		{"desk laptop", "build", time.Minute, 1},
+		{"desk laptop", "heavy", time.Minute, 1},
+		{"", "build", 0, 1},
+		{"desk", "heavy", 0, 1},
+	} {
+		for _, room := range []int{0, 5} {
+			in := Input{Plan: plan, Hosts: liveStatus(strings.Fields(c.live)...), Active: busy, Hosted: room, Now: now,
+				Jobs: []Job{{ID: 1, Repository: "example/other", Labels: []string{c.label}, FirstSeen: now.Add(-c.waited)}}}
+			for n, h := range in.Hosts {
+				h.Seen = now
+				in.Hosts[n] = h
+			}
+			got := Assign(in)
+			if len(got) != c.want || len(got) == 1 && got[0].Host != "cluster" {
+				t.Errorf("%+v, room %d: %+v", c, room, got)
+			}
+		}
 	}
 }
 
@@ -365,7 +404,7 @@ func TestHostedAllowance(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.spent(0, 0, -3*time.Hour)
-	if v := r.hostedState(); v.DayUSD < 1.9 || v.DayUSD > 1.93 {
+	if v := r.hostedState(); v.DayUSD < 0.77 || v.DayUSD > 0.79 { // two machines, 65 minutes each at most
 		t.Fatal(v)
 	}
 	for _, p := range r.pods {
@@ -394,6 +433,20 @@ func TestHostedUnnoticedMachineCounts(t *testing.T) {
 	}
 	r.want("1:github/a:failed")
 	if v := r.hostedState(); v.DayUSD < 0.11 {
+		t.Fatal(v)
+	}
+	// It runs for 45 minutes. That still counts right after it is gone.
+	id := r.github.next
+	r.github.set(func() { r.github.busy[id] = true })
+	for range 3 {
+		r.later("15 minutes")
+		_ = r.pods[0].Reconcile(t.Context())
+	}
+	r.github.set(func() { delete(r.github.busy, id); delete(r.github.names, id) })
+	r.later("1 minute")
+	_ = r.pods[0].Reconcile(t.Context())
+	r.spent(0, 0, 0)
+	if v := r.hostedState(); v.DayUSD < 0.27 || v.DayUSD > 0.32 {
 		t.Fatal(v)
 	}
 }
