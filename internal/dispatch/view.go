@@ -34,6 +34,8 @@ type ViewHost struct {
 	Ready bool       `json:"ready"`
 	Seen  *time.Time `json:"seen,omitempty"`
 	Slots []ViewSlot `json:"slots"`
+	// Hosted is set for the github host.
+	Hosted *HostedState `json:"hosted,omitempty"`
 }
 
 // ViewSlot states.
@@ -58,6 +60,8 @@ type ViewQueued struct {
 	Name       string    `json:"name"`
 	Labels     []string  `json:"labels"`
 	Since      time.Time `json:"since"`
+	Fork       bool      `json:"fork,omitempty"`
+	Reason     string    `json:"reason,omitempty"` // what it waits for
 }
 
 // Entry is a dispatch with the job its runner really had. Without Confirmed, no
@@ -155,7 +159,7 @@ func (s *Store) SetResult(ctx context.Context, id int64, j fleet.JobResult) erro
 func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map[string]string, observed time.Time) error {
 	list := make([]ViewQueued, len(jobs))
 	for i, j := range jobs {
-		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Labels: j.Labels, Since: j.FirstSeen}
+		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Labels: j.Labels, Since: j.FirstSeen, Fork: j.Fork}
 	}
 	slices.SortStableFunc(list, func(a, b ViewQueued) int { return a.Since.Compare(b.Since) })
 	total := len(list)
@@ -198,7 +202,19 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 	if err != nil {
 		return v, err
 	}
+	in := Input{Plan: plan, Hosts: map[string]HostStatus{}, Now: v.Now}
+	if err := loadHosts(ctx, s.pool, &in); err != nil {
+		return v, err
+	}
+	var hosted HostedState
+	if h := plan.hosted(); h != nil {
+		if hosted, err = s.hostedState(ctx, s.pool, h.Name, v.Now); err != nil {
+			return v, err
+		}
+		in.Hosted = hosted.room
+	}
 	for _, q := range queued {
+		q.Reason = in.why(Job{Repository: q.Repository, Labels: q.Labels, Fork: q.Fork, FirstSeen: q.Since})
 		if slices.Contains(coming, q.ID) {
 			v.QueuedTotal--
 		} else {
@@ -231,6 +247,9 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 		if known {
 			out.Seen = &last.seen
 		}
+		if h.Kind == KindGitHub {
+			out.Hosted, out.Ready = &hosted, in.Hosted > 0
+		}
 		jobs, others, exclusive := map[string]*Entry{}, false, false
 		for i := range active {
 			if active[i].Host == h.Name {
@@ -257,6 +276,8 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 				slot.Reason = "not reported by the agent"
 			case h.Kind == KindAgent && !slices.Contains(last.free, s.Name):
 				slot.Reason = "slot in use by something else"
+			case h.Kind == KindGitHub && !out.Ready:
+				slot.Reason = out.Hosted.State + ": " + out.Hosted.Reason
 			case exclusive:
 				slot.Reason = "the exclusive slot is in use"
 			case s.Exclusive && others:

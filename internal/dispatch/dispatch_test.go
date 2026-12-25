@@ -76,6 +76,11 @@ type fakeGitHub struct {
 	results map[int64]fleet.JobResult // by job id; missing means GitHub has no such job
 	jobErr  error
 	reads   int // calls of Job
+	// GitHub's machines
+	started    []map[string]string
+	startErr   error
+	spent      fleet.Usage
+	usageReads int
 }
 
 func newFake() *fakeGitHub {
@@ -141,6 +146,24 @@ func (g *fakeGitHub) Job(_ context.Context, _ string, id int64) (fleet.JobResult
 	return job, ok, g.jobErr
 }
 func (g *fakeGitHub) Remaining() int { return 5000 }
+func (g *fakeGitHub) StartWorkflow(_ context.Context, repo, workflow, ref string, inputs map[string]string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.startErr != nil {
+		return g.startErr
+	}
+	if repo != "example/app" || workflow != "runner.yml" || ref != "main" {
+		return fmt.Errorf("wrong workflow")
+	}
+	g.started = append(g.started, inputs)
+	return nil
+}
+func (g *fakeGitHub) ActionsUsage(context.Context, string, time.Time) (fleet.Usage, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.usageReads++
+	return g.spent, nil
+}
 
 type fakeKube struct {
 	mu     sync.Mutex

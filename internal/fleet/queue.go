@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type QueuedJob struct {
 	ID     int64
 	Name   string
 	Labels []string
+	Fork   bool
 }
 
 // RunningJob is a job a runner has now. GitHub may give a runner another
@@ -51,6 +53,8 @@ type Queue struct {
 // ErrRunnerBusy is returned when GitHub refuses to delete a runner with a job.
 var ErrRunnerBusy = errors.New("runner is busy")
 
+var workflowName = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.ya?ml$`)
+
 // Queue lists the queued jobs of a repository. Runs in progress count too: a
 // job that needs another one is queued while its run is already in progress. Queued
 // runs come first: a run that starts in between is then in the second list.
@@ -68,7 +72,10 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 			}
 			var runs struct {
 				Runs []struct {
-					ID int64 `json:"id"`
+					ID       int64 `json:"id"`
+					HeadRepo *struct {
+						FullName string `json:"full_name"`
+					} `json:"head_repository"`
 				} `json:"workflow_runs"`
 			}
 			if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs?status=%s&per_page=50&page=%d", repo, status, page), &runs); err != nil {
@@ -79,7 +86,8 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 					continue
 				}
 				seen[run.ID] = true
-				if err := g.queuedJobs(ctx, repo, run.ID, &out); err != nil {
+				fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
+				if err := g.queuedJobs(ctx, repo, run.ID, fork, &out); err != nil {
 					return out, err
 				}
 			}
@@ -91,7 +99,7 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 	return out, nil
 }
 
-func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Queue) error {
+func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, fork bool, out *Queue) error {
 	for page := 1; page <= 10; page++ {
 		var data struct {
 			Jobs []struct {
@@ -109,7 +117,7 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Qu
 		for _, j := range data.Jobs {
 			switch {
 			case j.Status == "queued":
-				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels})
+				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels, Fork: fork})
 			case j.Status == "in_progress" && j.RunnerID > 0:
 				out.Busy = append(out.Busy, j.RunnerID)
 				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Created: j.Created, Started: j.Started})
@@ -121,6 +129,70 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, out *Qu
 	}
 	out.Complete = false
 	return nil
+}
+
+// StartWorkflow dispatches one workflow run. The inputs are credentials here:
+// they only ever go into the request body, never into an error.
+func (g *GitHub) StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error {
+	if !ValidScope("repos/" + repo) {
+		return fmt.Errorf("invalid repository")
+	}
+	if !workflowName.MatchString(workflow) {
+		return fmt.Errorf("invalid workflow")
+	}
+	in := map[string]any{"ref": ref, "inputs": inputs}
+	_, err := g.call(ctx, "POST", fmt.Sprintf("/repos/%s/actions/workflows/%s/dispatches", repo, workflow), in, nil)
+	return err
+}
+
+// Usage is the Actions billing of one month.
+type Usage struct {
+	Month, Day float64
+}
+
+// ActionsUsage sums the Actions minutes of the month of now (UTC) through the
+// billing usage endpoint. Day covers only the UTC day of now.
+func (g *GitHub) ActionsUsage(ctx context.Context, org string, now time.Time) (Usage, error) {
+	if !ValidScope("orgs/" + org) {
+		return Usage{}, fmt.Errorf("invalid organization")
+	}
+	var out struct {
+		Items *[]struct {
+			Date        string  `json:"date"`
+			Product     string  `json:"product"`
+			UnitType    string  `json:"unitType"`
+			GrossAmount float64 `json:"grossAmount"`
+		} `json:"usageItems"`
+	}
+	now = now.UTC()
+	path := fmt.Sprintf("/organizations/%s/settings/billing/usage?year=%d&month=%d", org, now.Year(), int(now.Month()))
+	if _, err := g.call(ctx, "GET", path, nil, &out); err != nil {
+		return Usage{}, err
+	}
+	if out.Items == nil {
+		return Usage{}, fmt.Errorf("GitHub returned no usage items")
+	}
+	var usage Usage
+	for _, item := range *out.Items {
+		if !strings.EqualFold(item.Product, "actions") || !strings.EqualFold(item.UnitType, "Minutes") {
+			continue
+		}
+		if item.GrossAmount < 0 {
+			return Usage{}, fmt.Errorf("GitHub returned a negative usage amount")
+		}
+		date, err := time.Parse(time.RFC3339, item.Date)
+		if err != nil { // the documented form
+			date, err = time.Parse(time.DateOnly, item.Date)
+		}
+		if err != nil {
+			return Usage{}, fmt.Errorf("GitHub returned an unreadable usage date")
+		}
+		usage.Month += item.GrossAmount
+		if date.UTC().Year() == now.Year() && date.UTC().YearDay() == now.YearDay() {
+			usage.Day += item.GrossAmount
+		}
+	}
+	return usage, nil
 }
 
 // Job reads one job; found is false when GitHub no longer has it.

@@ -15,7 +15,8 @@ enrollments in memory, so it stays at one replica.
 ## Plan: hosts and tiers
 
 The plan is JSON: `hosts` (slots with labels, runner group, allowed
-repositories) and ordered `tiers` of host names. It is stored in PostgreSQL so
+repositories; kind `agent`, `kubernetes` or `github`) and ordered `tiers` of
+host names. It is stored in PostgreSQL so
 both pods always use the same one. A pod writes its configured plan at start
 only when `revision` is higher than the stored one: **raise `revision` with every
 change.** `name` allows more than one plan later; only `default` is used now.
@@ -27,7 +28,11 @@ a queued job asks for; labels must therefore be enough to choose a slot.
 For each queued job, oldest first: walk tiers, hosts and slots in order and take
 the first free match. A tier with `overflow_delay_seconds` is skipped until the
 job has waited that long, but only while an earlier tier has a live matching slot
-that is merely busy. If no earlier tier can run the job, there is no delay.
+that is merely busy. If no earlier tier can run the job, there is no delay —
+except when GitHub's machines could take the job: the delay then caps at one
+minute, so a restart of our own hosts does not hold a job back for long. A tier
+with `only_without` naming the github host serves the job only while that host
+is used up, cannot be used or is off.
 
 A slot that becomes free gets the next job from the list of the last poll at once.
 
@@ -56,6 +61,44 @@ only when every other slot of the host has been free for
 - A job is dispatched again only when a poll that began at least 10 s after the
   last change of its previous dispatch still shows it queued. After failures it
   waits 15 s, 30 s, ... up to 10 minutes, and prefers hosts that did not fail.
+
+## GitHub's machines as a host
+
+A host with kind `github` uses GitHub's own machines instead of an agent. When a
+job is placed there, the dispatcher starts a small workflow in the job's own
+repository with `workflow_dispatch`. The workflow file is the same one in every
+repository of the host (`workflow`, started from `ref`); it starts one
+single-use runner whose JIT configuration arrives as an input. Workflow inputs
+are visible in the run, so the configuration is sealed first: `Seal` encrypts it
+with RSA-OAEP (SHA-256) plus AES-256-GCM (base64 of the encrypted key, nonce and
+ciphertext; the runner name authenticates it), and the workflow decrypts it with
+the repository's private key.
+
+The settings live in `github_hosted`: `workflow`, `ref`, `public_keys` (per
+repository, base64 DER RSA public key, at least 3072 bits), `day_limit_usd` and
+`month_limit_usd` (0 < day ≤ month ≤ 1000), and `off` to take the host out
+without a new plan. The dispatcher reads the organization's Actions usage report
+every 5 minutes; a report older than 30 minutes is no report.
+
+The host is in one of four states: `available`; `used up` when the day or month
+limit would be crossed by one more machine; `cannot be used` without a fresh
+usage report or for an hour after three failed starts in a row; and `off`. A tier with `only_without` naming this host is
+used only while it is `used up`, `cannot be used` or `off`. A job waits for a
+tier by its `overflow_delay_seconds` (see above); forks are never placed on
+GitHub's machines.
+
+The credential needs `Actions: write` on the repositories (to start the
+workflow) and `Administration: read` on the organization (for
+the usage report). A start that fails marks the dispatch `failed` ("GitHub did
+not start the machine"). A runner that took no job within five minutes is removed
+and counts as a failed start, unless its job no longer waits.
+
+Slots with `free_disk` ask the workflow to remove preinstalled software first,
+before the runner takes the job. Do not let the labels of such a slot overlap
+with other github slots: a runner may take any matching job, so it would run on
+the wrong disk budget. A public repository's Actions minutes have no free
+discount, so they also count in the report's gross amount: the limit is reached
+a little earlier than the private usage alone suggests.
 
 ## Agent protocol
 
