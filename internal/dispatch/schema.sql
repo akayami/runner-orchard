@@ -30,6 +30,13 @@ CREATE TABLE IF NOT EXISTS queue (
   jobs jsonb NOT NULL,
   errors jsonb NOT NULL
 );
+-- The organization's last Actions usage report, one row.
+CREATE TABLE IF NOT EXISTS github_usage (
+  one boolean PRIMARY KEY CHECK (one),
+  read_at timestamptz NOT NULL,
+  month_usd float8 NOT NULL,
+  day_usd float8 NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dispatches (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   job_id bigint NOT NULL,

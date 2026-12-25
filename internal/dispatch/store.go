@@ -23,7 +23,10 @@ const (
 
 // Store keeps all shared state. Every time comes from the database clock, so the
 // two pods agree on delays.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool   *pgxpool.Pool
+	hosted *Hosted // nil without a github host
+}
 
 // ErrOldRequest marks a poll that a newer one of the same host has replaced.
 var ErrOldRequest = errors.New("a newer request replaced this one")
@@ -39,7 +42,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("cannot create the database pool")
 	}
-	s := &Store{pool}
+	s := &Store{pool: pool}
 	err = s.tx(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockSchema); err != nil {
 			return err
@@ -173,6 +176,13 @@ func (s *Store) Reserve(ctx context.Context, plan string, jobs []Job, observed t
 		}
 		if err := loadHosts(ctx, tx, &in); err != nil {
 			return err
+		}
+		if h := in.Plan.hosted(); h != nil {
+			state, err := s.hostedState(ctx, tx, h.Name, in.Now)
+			if err != nil {
+				return err
+			}
+			in.Hosted = state.room
 		}
 		rows, err := tx.Query(ctx, `SELECT host, max(ended) FROM dispatches WHERE ended > now() - interval '2 hours' GROUP BY host`)
 		if err != nil {
@@ -412,9 +422,10 @@ func (s *Store) check(ctx context.Context, where string, args ...any) ([]Dispatc
 
 // Overdue lists dispatches that wait for their runner longer than timeout. A
 // reservation of a slow host may take longer: a pod may have to pull its image.
-func (s *Store) Overdue(ctx context.Context, timeout, slowTimeout time.Duration, slow []string) ([]Dispatch, error) {
-	return s.check(ctx, `state IN ('reserved', 'claimed') AND changed < clock_timestamp() -
-		CASE WHEN state = 'reserved' AND host = ANY($3) THEN $2::interval ELSE $1::interval END`, timeout, slowTimeout, slow)
+// The github host has its own timeout (machines).
+func (s *Store) Overdue(ctx context.Context, timeout, slowTimeout time.Duration, slow []string, github string) ([]Dispatch, error) {
+	return s.check(ctx, `state IN ('reserved', 'claimed') AND host <> $4 AND changed < clock_timestamp() -
+		CASE WHEN state = 'reserved' AND host = ANY($3) THEN $2::interval ELSE $1::interval END`, timeout, slowTimeout, slow, github)
 }
 
 // Lost lists running dispatches of agent hosts that stopped reporting.

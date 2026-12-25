@@ -19,6 +19,14 @@
       }
     }
   },
+  "github_hosted": {
+    "disabled": false,
+    "workflow": "orchard-runner.yml",
+    "ref": "main",
+    "public_keys": {"example-org/app": "MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAq/RcVgDdpXXRXeSZvb9cmlOrPCZCWwKoiGsRoJi5n57qYwTwK9/Rg20f8RpmwhGiR0SlGtQFQVWwA1f2lcDVtIh83h67e5V8LMxA89JJxGyugaN/P4DnN4CKfbzmuGs4oqZwVhvrJqmbwODC6G/rQM73W4EqQChXl5ycsh41faKiJyTqVinMFBot3yWDFbqylOaW+qygHXW2y0orUmeAOOHcqZsJHOC25rAUZxh3RQb2xn2UWbdvX3NDJZVP9EnlNbEV1HjIq5zo1kMyX99nbZzR3r8DK1TXNan745lzAUqKmkBObrjginTKtBvUnpTio3dma1QAEWCew2T7vp4iz7EEz02UG9d+iOtENYas06mPy2o0w9N1G/oUFhYcxKMAE5E8GchpkAD9duoLUc1TCOrfol5IcdDX3qt2JLua2eP85QjFJcM9X0nQGJfce+dEr123kwTVdK9N2aJF9XqJ+C6xO0X/9YMez1OkUpSwLhTfcG5gkiZvwV0kcpbnbXylAgMBAAE="},
+    "month_limit_usd": 9,
+    "day_limit_usd": 2
+  },
   "plan": {
     "revision": 1,
     "hosts": [
@@ -32,6 +40,13 @@
         ]
       },
       {
+        "name": "github",
+        "kind": "github",
+        "slots": [
+          {"name": "small-1", "labels": ["self-hosted", "linux", "x64", "linux-build"], "runner_group": "Default", "repositories": ["example-org/app"]}
+        ]
+      },
+      {
         "name": "cluster",
         "kind": "kubernetes",
         "slots": [
@@ -41,7 +56,8 @@
     ],
     "tiers": [
       {"name": "fast", "hosts": ["linux-builder-1"]},
-      {"name": "overflow", "hosts": ["cluster"], "overflow_delay_seconds": 60}
+      {"name": "github", "hosts": ["github"], "overflow_delay_seconds": 600},
+      {"name": "overflow", "hosts": ["cluster"], "overflow_delay_seconds": 60, "only_without": "github"}
     ]
   }
 }

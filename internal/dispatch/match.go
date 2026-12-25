@@ -3,6 +3,7 @@ package dispatch
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,6 +56,13 @@ func (p Plan) Validate() error {
 			if h.TokenSHA256 != "" {
 				return fmt.Errorf("host %s: kubernetes host takes no token_sha256", h.Name)
 			}
+		case KindGitHub:
+			if h.TokenSHA256 != "" {
+				return fmt.Errorf("host %s: github host takes no token_sha256", h.Name)
+			}
+			if p.hosted().Name != h.Name {
+				return fmt.Errorf("host %s: at most one github host", h.Name)
+			}
 		default:
 			return fmt.Errorf("host %s: unknown kind %q", h.Name, h.Kind)
 		}
@@ -74,6 +82,9 @@ func (p Plan) Validate() error {
 		tierNames[t.Name] = true
 		if t.OverflowDelaySeconds < 0 || t.OverflowDelaySeconds > 3600 {
 			return fmt.Errorf("tier %s: overflow_delay_seconds out of range", t.Name)
+		}
+		if t.OnlyWithout != "" && (p.hosted() == nil || p.hosted().Name != t.OnlyWithout) {
+			return fmt.Errorf("tier %s: only_without must name the github host", t.Name)
 		}
 		if len(t.Hosts) < 1 {
 			return fmt.Errorf("tier %s: no hosts", t.Name)
@@ -173,6 +184,7 @@ type Input struct {
 	LastEnded map[string]time.Time
 	Avoid     map[int64]map[string]bool
 	Now       time.Time
+	Hosted    int // machines the github host may start now; 0 also when it is out
 }
 
 // Assignment pairs a queued job with the slot it should start on.
@@ -219,6 +231,9 @@ func Assign(in Input) []Assignment {
 		out = append(out, a)
 		key := slotKey(a.Host, a.Slot)
 		taken[key] = true
+		if h := in.host(a.Host); h.Kind == KindGitHub {
+			in.Hosted--
+		}
 		if in.isExclusive(a.Host, a.Slot) {
 			exclusive[key] = true
 		}
@@ -231,13 +246,15 @@ func Assign(in Input) []Assignment {
 func (in Input) place(job Job, taken, exclusive map[string]bool, skipAvoid bool) (Assignment, bool) {
 	avoid := in.Avoid[job.ID]
 	for i, tier := range in.Plan.Tiers {
-		delay := time.Duration(tier.OverflowDelaySeconds) * time.Second
-		if tier.OverflowDelaySeconds > 0 && in.Now.Sub(job.FirstSeen) < delay && in.servesInTiers(in.Plan.Tiers[:i], job) {
+		if in.Now.Sub(job.FirstSeen) < in.delay(i, job) {
+			continue
+		}
+		if in.skipped(tier, job) {
 			continue
 		}
 		for _, hn := range tier.Hosts {
 			h := in.host(hn)
-			if h == nil || !in.live(*h) {
+			if h == nil || !in.live(*h) || !serves(*h, job) {
 				continue
 			}
 			if skipAvoid && avoid[hn] {
@@ -262,20 +279,83 @@ func (in Input) place(job Job, taken, exclusive map[string]bool, skipAvoid bool)
 	return Assignment{}, false
 }
 
+// delay is how long a job waits before it may use tier i. The configured time
+// counts only while a live host of an earlier tier serves the job. Without one
+// there is no wait, but jobs that could go to GitHub's machines, which cost
+// money, still sit out a short restart of our own. In a tier used only without
+// the github host, such jobs wait as long as they would for that host; the jobs
+// of other repositories keep the tier's own time.
+func (in Input) delay(i int, job Job) time.Duration {
+	tier := in.Plan.Tiers[i]
+	seconds := tier.OverflowDelaySeconds
+	if g := in.host(tier.OnlyWithout); g != nil && serves(*g, job) {
+		for _, t := range in.Plan.Tiers {
+			if slices.Contains(t.Hosts, g.Name) {
+				seconds = max(seconds, t.OverflowDelaySeconds)
+			}
+		}
+	}
+	delay := time.Duration(seconds) * time.Second
+	if in.servesInTiers(in.Plan.Tiers[:i], job) {
+		return delay
+	}
+	if g := in.Plan.hosted(); g != nil && serves(*g, job) {
+		return min(delay, time.Minute)
+	}
+	return 0
+}
+
+// skipped reports whether the github host keeps the job out of the tier.
+func (in Input) skipped(tier Tier, job Job) bool {
+	g := in.host(tier.OnlyWithout)
+	return g != nil && in.live(*g) && serves(*g, job)
+}
+
+// why says in words what a queued job waits for.
+func (in Input) why(job Job) string {
+	for i, tier := range in.Plan.Tiers {
+		if in.skipped(tier, job) || !in.servesInTiers(in.Plan.Tiers[i:i+1], job) {
+			continue
+		}
+		delay := in.delay(i, job)
+		if in.Now.Sub(job.FirstSeen) >= delay {
+			continue
+		}
+		if in.servesInTiers(in.Plan.Tiers[:i], job) {
+			return fmt.Sprintf("earlier machines are busy; %s after %s", tier.Name, delay)
+		}
+		return fmt.Sprintf("no earlier machine can take it now; %s after %s", tier.Name, delay)
+	}
+	for i, tier := range in.Plan.Tiers {
+		if !in.skipped(tier, job) && in.servesInTiers(in.Plan.Tiers[i:i+1], job) {
+			return "all machines for it are busy"
+		}
+	}
+	return "no machine can take it now"
+}
+
 // servesInTiers reports whether any live host in the tiers has a slot that
 // serves the job, so a later tier may hold its overflow delay.
 func (in Input) servesInTiers(tiers []Tier, job Job) bool {
 	for _, tier := range tiers {
 		for _, hn := range tier.Hosts {
 			h := in.host(hn)
-			if h == nil || !in.live(*h) {
-				continue
+			if h != nil && in.live(*h) && serves(*h, job) {
+				return true
 			}
-			for _, s := range h.Slots {
-				if s.Serves(job) {
-					return true
-				}
-			}
+		}
+	}
+	return false
+}
+
+// serves reports whether any slot of the host can run the job.
+func serves(h Host, job Job) bool {
+	if h.Kind == KindGitHub && job.Fork {
+		return false
+	}
+	for _, s := range h.Slots {
+		if s.Serves(job) {
+			return true
 		}
 	}
 	return false
@@ -332,6 +412,9 @@ func (in Input) isExclusive(host, slot string) bool {
 func (in Input) live(h Host) bool {
 	if h.Kind == KindKubernetes {
 		return true
+	}
+	if h.Kind == KindGitHub {
+		return in.Hosted > 0
 	}
 	st, ok := in.Hosts[h.Name]
 	if !ok || !st.Ready {

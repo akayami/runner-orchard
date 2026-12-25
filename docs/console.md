@@ -197,9 +197,12 @@ supervisor. The console never grants routing permissions from telemetry alone.
 ## Dispatch view
 
 With `"dispatch_url"` in the console configuration, the page has a "Dispatch"
-view: the tiers in order with their hosts, overflow delay and slots (free,
-starting, busy or unavailable and why), the queued jobs with their waiting time,
-and recent jobs with host, wait, duration, result and a GitHub link. Without the
+view: the tiers in order with their hosts, overflow delay, `only_without` note
+and slots (free, starting, busy or unavailable and why), the queued jobs with
+their waiting time and what each waits for, and recent jobs with host, wait,
+duration, result and a GitHub link. A github host shows GitHub's machine state:
+its state and reason, dollars used and limits for today and the month, and how
+old the usage report is. Without the
 key the view is hidden.
 
 ```json

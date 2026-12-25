@@ -16,11 +16,15 @@ type Tier struct {
 	Name                 string   `json:"name"`
 	Hosts                []string `json:"hosts"`
 	OverflowDelaySeconds int      `json:"overflow_delay_seconds,omitempty"`
+	// OnlyWithout names the github host. Jobs that it serves use this tier only
+	// while that host is used up, cannot be used or is off.
+	OnlyWithout string `json:"only_without,omitempty"`
 }
 
 const (
 	KindAgent      = "agent"
 	KindKubernetes = "kubernetes"
+	KindGitHub     = "github" // machines of GitHub, see hosted.go
 )
 
 type Host struct {
@@ -37,6 +41,7 @@ type Slot struct {
 	RunnerGroup  string   `json:"runner_group"` // by name
 	Repositories []string `json:"repositories"` // owner/name; which repositories may use it
 	Exclusive    bool     `json:"exclusive,omitempty"`
+	FreeDisk     bool     `json:"free_disk,omitempty"` // github host: remove preinstalled software first
 }
 
 // Job is one queued job seen by a poll. FirstSeen comes from the store.
@@ -45,6 +50,7 @@ type Job struct {
 	Repository string
 	Name       string
 	Labels     []string
+	Fork       bool // the code is from a fork: never on a github host
 	FirstSeen  time.Time
 }
 

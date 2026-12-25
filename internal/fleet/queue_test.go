@@ -331,3 +331,160 @@ func TestJob(t *testing.T) {
 		t.Fatal("invalid repository accepted")
 	}
 }
+
+func TestQueueFork(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("fork, own repo and null head repository", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.Contains(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") == "queued":
+				w.Write([]byte(`{"workflow_runs":[{"id":11,"head_repository":{"full_name":"Octo/App"}},{"id":12,"head_repository":{"full_name":"octo/other"}},{"id":13}]}`))
+			case strings.Contains(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") == "in_progress":
+				w.Write([]byte(runsBody()))
+			case strings.HasSuffix(r.URL.Path, "/runs/11/jobs"),
+				strings.HasSuffix(r.URL.Path, "/runs/12/jobs"),
+				strings.HasSuffix(r.URL.Path, "/runs/13/jobs"):
+				w.Write([]byte(jobsBody(queuedJob(101, "linux"))))
+			default:
+				t.Errorf("unexpected request %s", r.URL)
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		q, err := g.Queue(ctx, "octo/app")
+		if err != nil {
+			t.Fatalf("Queue() = %v", err)
+		}
+		if len(q.Jobs) != 3 {
+			t.Fatalf("Jobs = %v", q.Jobs)
+		}
+		if q.Jobs[0].Fork || !q.Jobs[1].Fork || !q.Jobs[2].Fork {
+			t.Fatalf("Fork = %v %v %v", q.Jobs[0].Fork, q.Jobs[1].Fork, q.Jobs[2].Fork)
+		}
+	})
+}
+
+func TestStartWorkflow(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("dispatch request body", func(t *testing.T) {
+		var body map[string]any
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "POST" || r.URL.Path != "/repos/octo/app/actions/workflows/build.yaml/dispatches" {
+				t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+		}))
+		if err := g.StartWorkflow(ctx, "octo/app", "build.yaml", "main", map[string]string{"token": "secret"}); err != nil {
+			t.Fatalf("StartWorkflow() = %v", err)
+		}
+		if body["ref"] != "main" || body["inputs"].(map[string]any)["token"] != "secret" {
+			t.Fatalf("body = %v", body)
+		}
+	})
+
+	t.Run("422 error without the inputs", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}))
+		err := g.StartWorkflow(ctx, "octo/app", "build.yaml", "main", map[string]string{"token": "secret"})
+		if err == nil {
+			t.Fatal("no error")
+		}
+		if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "token") {
+			t.Fatalf("error leaks the inputs: %v", err)
+		}
+	})
+
+	t.Run("invalid scope and workflow name", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected request %s", r.URL)
+		}))
+		if err := g.StartWorkflow(ctx, "../x", "build.yaml", "main", nil); err == nil {
+			t.Fatal("invalid repository accepted")
+		}
+		if err := g.StartWorkflow(ctx, "octo/app", "build.txt", "main", nil); err == nil {
+			t.Fatal("invalid workflow accepted")
+		}
+	})
+}
+
+func TestActionsUsage(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	// Linux, macOS and Windows minutes, storage and another product left out.
+	items := `{"usageItems":[` +
+		`{"date":"2026-12-25T21:21:44Z","product":"actions","sku":"Actions Linux","unitType":"Minutes","grossAmount":0.17},` +
+		`{"date":"2026-12-25","product":"Actions","sku":"Actions macOS","unitType":"minutes","grossAmount":0.08},` +
+		`{"date":"2026-12-24T08:00:00Z","product":"actions","sku":"Actions Windows","unitType":"Minutes","grossAmount":0.05},` +
+		`{"date":"2026-12-25T09:00:00Z","product":"actions","sku":"Actions Storage","unitType":"GB-hrs","grossAmount":9.99},` +
+		`{"date":"2026-12-25T09:00:00Z","product":"codespaces","unitType":"Minutes","grossAmount":7.77}]}`
+
+	t.Run("sums across operating systems and days", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/organizations/octo/settings/billing/usage" || r.URL.Query().Get("year") != "2026" || r.URL.Query().Get("month") != "12" {
+				t.Errorf("unexpected request %s", r.URL)
+			}
+			w.Write([]byte(items))
+		}))
+		usage, err := g.ActionsUsage(ctx, "octo", now)
+		if err != nil {
+			t.Fatalf("ActionsUsage() = %v", err)
+		}
+		if usage.Month < 0.29 || usage.Month >= 0.31 {
+			t.Fatalf("Month = %v", usage.Month)
+		}
+		if usage.Day < 0.24 || usage.Day >= 0.26 {
+			t.Fatalf("Day = %v", usage.Day)
+		}
+	})
+
+	t.Run("empty list is zero", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"usageItems":[]}`))
+		}))
+		usage, err := g.ActionsUsage(ctx, "octo", now)
+		if err != nil || usage != (Usage{}) {
+			t.Fatal(usage, err)
+		}
+	})
+
+	t.Run("missing usage items", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{}`))
+		}))
+		if _, err := g.ActionsUsage(ctx, "octo", now); err == nil {
+			t.Fatal("no error")
+		}
+	})
+
+	t.Run("unreadable date and negative amount", func(t *testing.T) {
+		bad := `{"usageItems":[{"date":"yesterday","product":"actions","unitType":"Minutes","grossAmount":1}]}`
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(bad))
+		}))
+		if _, err := g.ActionsUsage(ctx, "octo", now); err == nil {
+			t.Fatal("no error")
+		}
+		g = githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Write([]byte(`{"usageItems":[{"date":"2026-12-25T00:00:00Z","product":"actions","unitType":"Minutes","grossAmount":-1}]}`))
+		}))
+		if _, err := g.ActionsUsage(ctx, "octo", now); err == nil {
+			t.Fatal("no error")
+		}
+	})
+
+	t.Run("HTTP 403", func(t *testing.T) {
+		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		if _, err := g.ActionsUsage(ctx, "octo", now); err == nil {
+			t.Fatal("no error")
+		}
+		if _, err := g.ActionsUsage(ctx, "../x", now); err == nil {
+			t.Fatal("invalid organization accepted")
+		}
+	})
+}

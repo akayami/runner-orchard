@@ -26,6 +26,7 @@ type Config struct {
 	ClaimTimeoutSeconds int         `json:"claim_timeout_seconds"`
 	App                 *App        `json:"github_app,omitempty"`
 	Kubernetes          *KubeConfig `json:"kubernetes,omitempty"`
+	Hosted              *Hosted     `json:"github_hosted,omitempty"`
 	Plan                Plan        `json:"plan"`
 }
 
@@ -80,6 +81,13 @@ func (c *Config) Validate() error {
 	if err := c.Plan.Validate(); err != nil {
 		return err
 	}
+	if h := c.Plan.hosted(); (h != nil) != (c.Hosted != nil) {
+		return fmt.Errorf("github_hosted settings and a github host belong together")
+	} else if h != nil {
+		if err := c.Hosted.validate(*h); err != nil {
+			return err
+		}
+	}
 	kube := false
 	for _, h := range c.Plan.Hosts {
 		kube = kube || h.Kind == KindKubernetes
@@ -111,6 +119,8 @@ type GitHub interface {
 	RunnerExists(ctx context.Context, org string, id int64) (exists, busy bool, err error)
 	DeleteRunner(ctx context.Context, org string, id int64) error
 	Job(ctx context.Context, repo string, id int64) (fleet.JobResult, bool, error)
+	StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error
+	ActionsUsage(ctx context.Context, org string, now time.Time) (fleet.Usage, error)
 	Remaining() int
 }
 
@@ -139,6 +149,7 @@ type Dispatcher struct {
 }
 
 func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
+	store.hosted = config.Hosted
 	return &Dispatcher{config: config, store: store, github: github, kube: kube, groups: map[string]int64{}, pollErrs: map[string]string{}}
 }
 
@@ -146,6 +157,7 @@ func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher 
 func (d *Dispatcher) Run(ctx context.Context) {
 	go d.every(ctx, 5*time.Second, d.Reconcile)
 	go d.every(ctx, time.Hour, d.store.Prune)
+	go d.every(ctx, time.Minute, d.usage)
 	interval := time.Duration(d.config.PollSeconds) * time.Second
 	for {
 		wait, err := d.store.PollTurn(ctx, d.config.Plan.Name, interval/2)
@@ -217,7 +229,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		}
 		for _, j := range q.Jobs {
 			ids = append(ids, j.ID)
-			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels}
+			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels, Fork: j.Fork}
 			if plan.serves(job) {
 				jobs = append(jobs, job)
 			}
@@ -288,7 +300,7 @@ func (p Plan) serves(j Job) bool {
 // Reconcile moves dispatches on. Both pods may do the same step twice: GitHub
 // and Kubernetes calls are repeatable and each update checks the old state.
 func (d *Dispatcher) Reconcile(ctx context.Context) error {
-	return errors.Join(d.overdue(ctx), d.lost(ctx), d.leftover(ctx), d.kubernetes(ctx), d.results(ctx))
+	return errors.Join(d.overdue(ctx), d.lost(ctx), d.leftover(ctx), d.kubernetes(ctx), d.machines(ctx), d.results(ctx))
 }
 
 // results reads how the jobs of ended dispatches went. It is only for display, so
@@ -326,7 +338,18 @@ func (d *Dispatcher) overdue(ctx context.Context) error {
 			}
 		}
 	}
-	list, err := d.store.Overdue(ctx, time.Duration(d.config.ClaimTimeoutSeconds)*time.Second, slowTimeout, slow)
+	github := ""
+	if h := plan.hosted(); h != nil && d.config.Hosted != nil {
+		github = h.Name
+	}
+	list, err := d.store.Overdue(ctx, time.Duration(d.config.ClaimTimeoutSeconds)*time.Second, slowTimeout, slow, github)
+	return errors.Join(err, d.expire(ctx, list, false))
+}
+
+// expire gives up on dispatches whose runner took no job in time. ask looks at
+// the job first: one that no longer waits (cancelled, or taken by another
+// runner) is no failure of the host.
+func (d *Dispatcher) expire(ctx context.Context, list []Dispatch, ask bool) (err error) {
 	for _, x := range list {
 		if x.State == Reserved {
 			err = errors.Join(err, d.store.End(ctx, x.ID, Reserved, Expired, "nobody collected it", false))
@@ -339,7 +362,13 @@ func (d *Dispatcher) overdue(ctx context.Context) error {
 		case busy:
 			err = errors.Join(err, d.store.RunnersBusy(ctx, []int64{x.RunnerID}))
 		case gone:
-			err = errors.Join(err, d.store.End(ctx, x.ID, Claimed, Expired, "the runner took no job in time", true))
+			state, reason := Expired, "the runner took no job in time"
+			if ask {
+				if job, found, e := d.github.Job(ctx, x.Repository, x.JobID); e == nil && (!found || job.Status != "queued") {
+					state, reason = Cancelled, "the job no longer waited"
+				}
+			}
+			err = errors.Join(err, d.store.End(ctx, x.ID, Claimed, state, reason, true))
 		}
 	}
 	return err
