@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,8 @@ type View struct {
 	Revision  int64      `json:"revision"`
 	Tiers     []Tier     `json:"tiers"`
 	PlanHosts []ViewHost `json:"plan_hosts"`
+	// What the labels of the plan mean, where the configuration says so.
+	LabelNotes map[string]string `json:"label_notes,omitempty"`
 	// Queued jobs that no runner is on its way to, longest waiting first, at most
 	// 100 of QueuedTotal. QueueObserved is nil before the first poll.
 	QueuedJobs    []ViewQueued      `json:"queued_jobs"`
@@ -179,7 +182,7 @@ func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map
 
 // View describes the plan's hosts and slots, the queue and the history.
 func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
-	v = View{Revision: plan.Revision, Tiers: plan.Tiers, PlanHosts: []ViewHost{}, QueuedJobs: []ViewQueued{}, History: []Entry{}}
+	v = View{Revision: plan.Revision, Tiers: plan.Tiers, PlanHosts: []ViewHost{}, QueuedJobs: []ViewQueued{}, History: []Entry{}, LabelNotes: map[string]string{}}
 	if v.Now, err = s.Now(ctx); err != nil {
 		return v, err
 	}
@@ -211,6 +214,9 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 	}
 	in := Input{Plan: plan, Hosts: map[string]HostStatus{}, Now: v.Now}
 	if err := loadHosts(ctx, s.pool, &in); err != nil {
+		return v, err
+	}
+	if err := loadLastEnded(ctx, s.pool, &in); err != nil {
 		return v, err
 	}
 	var hosted HostedState
@@ -247,6 +253,7 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 	}); err != nil {
 		return v, err
 	}
+	notes := s.notes // s is a slot below
 	for _, h := range plan.Hosts {
 		last, known := reports[h.Name]
 		live := known && v.Now.Sub(last.seen) <= HostFresh
@@ -264,11 +271,17 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 			}
 		}
 		for _, s := range h.Slots {
-			if jobs[s.Name] != nil {
+			// As in the scheduler, a slot the agent does not call free is taken.
+			if jobs[s.Name] != nil || h.Kind == KindAgent && live && !slices.Contains(last.free, s.Name) {
 				exclusive, others = exclusive || s.Exclusive, others || !s.Exclusive
 			}
 		}
 		for _, s := range h.Slots {
+			for _, label := range s.Labels {
+				if text := notes[strings.ToLower(label)]; text != "" {
+					v.LabelNotes[label] = text
+				}
+			}
 			slot := ViewSlot{Name: s.Name, Labels: s.Labels, State: SlotUnavailable, Job: jobs[s.Name]}
 			switch {
 			case slot.Job != nil && slot.Job.State == Running:
@@ -287,7 +300,7 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 				slot.Reason = out.Hosted.State + ": " + out.Hosted.Reason
 			case exclusive:
 				slot.Reason = "the exclusive slot is in use"
-			case s.Exclusive && others:
+			case s.Exclusive && (others || !in.exclusiveIdle(h, s.Name, nil)):
 				slot.Reason = "waits until the host is idle"
 			default:
 				slot.State = SlotFree
