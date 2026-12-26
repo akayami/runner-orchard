@@ -60,7 +60,7 @@ function machineState(h,d){const count=state=>h.slots.filter(s=>s.state===state)
   return ['unavailable','not taking jobs',reasons.join('; ')||'desktop in use or drained'];}
  if(busy||starting)return ['busy',busy===h.slots.length?'busy':[busy?busy+' of '+h.slots.length+' busy':'',starting?starting+' starting':''].filter(Boolean).join(', '),''];
  return h.slots.length&&!count('free')?['unavailable',h.slots.every(s=>s.reason==='slot in use by something else')?'in use elsewhere':'no free worker','']:['free','ready',''];}
-const labelNotes=d=>new Map(Object.entries(d.label_notes||{}));
+const labelNotes=d=>{const notes=new Map(Object.entries(d.label_notes||{}));return {get:label=>notes.get(label.toLowerCase())};};
 function workerCard(h,s,d){const key=cardId('worker',h.name,s.name),card=el('li',undefined,'worker worker-'+s.state),head=el('div',undefined,'card-head');card.id=key;
  head.append(el('h5',s.name),el('span',s.state,'pill slot-'+s.state));card.append(head);
  if(s.job){const e=s.job;const p=el('p',undefined,'worker-job'),link=jobLink(e.name,e.url);link.id=key+':job:'+e.id;p.append(link);card.append(p,el('small',[e.repository,s.state==='busy'&&e.started?'running '+span(between(e.started,d.now)):'',s.state==='busy'&&!e.confirmed?'job not confirmed':''].filter(Boolean).join(' · ')));}
@@ -70,7 +70,9 @@ function workerCard(h,s,d){const key=cardId('worker',h.name,s.name),card=el('li'
   if(known.length)for(const l of known){const chip=el('span',l,'chip');chip.title=notes.get(l);sum.append(chip,' ');}else sum.append('Labels');
   sum.setAttribute('aria-label','Labels of '+s.name+(known.length?': '+known.join(', '):''));box.append(sum,labelList(labels,notes));card.append(box);}
  return card;}
-function labelList(labels,notes){const dl=el('dl',undefined,'label-list');for(const l of labels){const row=el('div');row.append(el('dt',l));if(notes.get(l))row.append(el('dd',notes.get(l)));dl.append(row);}return dl;}
+// Labels with the same text share a row; those without one share the last.
+function labelList(labels,notes){const groups=new Map();for(const l of labels){const text=notes.get(l)||'';if(!groups.has(text))groups.set(text,[]);groups.get(text).push(l);}
+ const dl=el('dl',undefined,'label-list');for(const [text,names]of [...groups].sort((a,b)=>!a[0]-!b[0]||a[1].length-b[1].length)){const row=el('div');const dt=el('dt');names.forEach((name,i)=>dt.append(el('span',name+(i<names.length-1?',':'')),' '));row.append(dt);if(text)row.append(el('dd',text));dl.append(row);}return dl;}
 function machineCard(h,d){const card=el('article',undefined,'machine'),head=el('div',undefined,'card-head'),[look,word,why]=machineState(h,d);card.id=cardId('machine',h.name);card.dataset.machine=h.name;
  const free=h.slots.filter(s=>s.state==='free').length,title=el('h4',h.name);title.id=card.id+':name';card.setAttribute('aria-labelledby',title.id);
  head.append(title,el('span',word,'pill slot-'+look),el('small',[why,free+' of '+count(h.slots.length,'worker')+' free',h.kind==='kubernetes'?'Kubernetes':h.kind==='github'?(h.hosted&&h.hosted.usage_read?'cost read '+span(between(h.hosted.usage_read,d.now))+' ago':'GitHub'):h.seen?'last seen '+span(between(h.seen,d.now))+' ago':''].filter(Boolean).join(' · ')));
@@ -93,7 +95,7 @@ function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
  const past=pastJobCell(e,d.now),link=past.querySelector('a');if(link)link.id='history:'+e.id;tr.append(past,cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
  if(!d.history.length)noRows(history,'No finished jobs yet.',5);
  // A focused item that is gone hands the focus to its worker or its section.
- if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary'):$(focus.startsWith('history:')?'history-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
+ if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary')||$('tiers-title'):$(focus.startsWith('history:')?'history-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
 function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);}
  // Only a changed message is announced again.
  if([...$('dispatch-errors').children].map(n=>n.textContent).join('\n')!==list.join('\n'))$('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}
@@ -105,5 +107,5 @@ async function refreshDispatch(){
  catch(e){if(!$('views').hidden)dispatchProblems(null,'Console unavailable: '+e.message+'. Displayed values may be old.');}
  showView();}
 $('queue-alert').addEventListener('click',()=>{$('queue-section').scrollIntoView();$('queue-title').focus({preventScroll:true});});
-function showView(){const on=location.hash==='#dispatch'&&!$('views').hidden;$('dispatch-view').hidden=!on;$('fleet-view').hidden=on;document.querySelector('main').classList.toggle('wide',on);for(const a of $('views').children){if(a.hash===(on?'#dispatch':'#fleet'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}}
+function showView(){const on=location.hash==='#dispatch'&&!$('views').hidden;$('dispatch-view').hidden=!on;$('fleet-view').hidden=on;document.body.classList.toggle('wide',on);for(const a of $('views').children){if(a.hash===(on?'#dispatch':'#fleet'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}}
 addEventListener('hashchange',showView);refreshDispatch();setInterval(refreshDispatch,10000);

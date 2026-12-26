@@ -20,7 +20,7 @@ type View struct {
 	Revision  int64      `json:"revision"`
 	Tiers     []Tier     `json:"tiers"`
 	PlanHosts []ViewHost `json:"plan_hosts"`
-	// What the labels of the plan mean, where the configuration says so.
+	// What the labels (in lower case) of the plan mean, where the configuration says so.
 	LabelNotes map[string]string `json:"label_notes,omitempty"`
 	// Queued jobs that no runner is on its way to, longest waiting first, at most
 	// 100 of QueuedTotal. QueueObserved is nil before the first poll.
@@ -278,8 +278,9 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 		}
 		for _, s := range h.Slots {
 			for _, label := range s.Labels {
-				if text := notes[strings.ToLower(label)]; text != "" {
-					v.LabelNotes[label] = text
+				key := strings.ToLower(label)
+				if text := notes[key]; text != "" {
+					v.LabelNotes[key] = text
 				}
 			}
 			slot := ViewSlot{Name: s.Name, Labels: s.Labels, State: SlotUnavailable, Job: jobs[s.Name]}
