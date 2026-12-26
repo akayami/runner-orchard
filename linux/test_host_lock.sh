@@ -16,7 +16,7 @@ within() { local i; for ((i = 0; i < $1; i++)); do eval "$2" && return 0; sleep 
 # The holder's pid is saved before the result: the next hook overwrites the file.
 worker() { # name mode [wait]
   ORCHARD_HOST_LOCK_MODE=$2 ORCHARD_HOST_LOCK_WAIT=${3:-60} \
-    bash -c 'bash -e "$1" >"$2.log" 2>&1; rc=$?; cp /tmp/orchard-host-lock.pid "$2.pid"; echo $rc >"$2.rc"; sleep 600; :' _ "$hook" "$dir/$1" &
+    bash -c 'bash -e "$1" >"$2.log" 2>&1; rc=$?; cp /tmp/orchard-host-lock.pid "$2.pid"; echo $rc >"$2.rc"; exec sleep 600' _ "$hook" "$dir/$1" &
   last=$!; workers+=("$last"); disown "$last"
 }
 gone() { ! kill -0 "$(cat "$dir/$1.pid")" 2>/dev/null; }
