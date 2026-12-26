@@ -15,6 +15,10 @@ Group=orchard-agent
 SupplementaryGroups=docker
 StateDirectory=runner-orchard-agent
 Environment=DOCKER_CONFIG=/var/lib/runner-orchard-agent
+# Public status file for a desktop indicator: /run/runner-orchard-agent/status.json
+# (config status_file). The directory survives an agent restart.
+RuntimeDirectory=runner-orchard-agent
+RuntimeDirectoryPreserve=yes
 # For a dispatcher certificate from a private CA; the agent then trusts only it.
 #Environment=SSL_CERT_FILE=/etc/runner-orchard/dispatch-ca.crt
 NoNewPrivileges=yes

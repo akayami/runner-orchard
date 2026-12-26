@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -30,6 +31,7 @@ const (
 	maxBackoff   = 30 * time.Second
 	maxRetryWait = 10 * time.Minute
 	workerName   = "Runner.Worker"
+	statusMaxAge = 10 * time.Minute // an older previous status file is ignored
 )
 
 type Config struct {
@@ -38,6 +40,7 @@ type Config struct {
 	Host        string   `json:"host"`
 	TokenFile   string   `json:"token_file"`
 	GateFile    string   `json:"gate_file,omitempty"`
+	StatusFile  string   `json:"status_file,omitempty"`
 	ComposeFile []string `json:"compose_file"`
 	EnvFile     string   `json:"env_file,omitempty"`
 	Slots       []Slot   `json:"slots"`
@@ -76,17 +79,22 @@ func (c Config) validate() error {
 		}
 		seen["n"+s.Name], seen["s"+s.Service], seen["c"+s.Container] = true, true, true
 	}
+	if c.StatusFile != "" && !filepath.IsAbs(c.StatusFile) {
+		return errors.New("status_file must be an absolute path")
+	}
 	return nil
 }
 
 type Agent struct {
-	config   Config
-	docker   Docker
-	client   *http.Client
-	now      func() time.Time
-	tick     time.Duration // gate and slot checks; also the shortest gap between polls
-	seq      int64
-	rejected []int64
+	config       Config
+	docker       Docker
+	client       *http.Client
+	now          func() time.Time
+	tick         time.Duration // gate and slot checks; also the shortest gap between polls
+	seq          int64
+	rejected     []int64
+	since        map[string]sinceOf // when each slot entered its state
+	statusLogged bool               // the last status write error is already logged
 }
 
 // New checks the configuration and the token file.
@@ -102,10 +110,13 @@ func New(c Config) (*Agent, error) {
 }
 
 func newAgent(c Config, d Docker, now func() time.Time) *Agent {
-	return &Agent{config: c, docker: d, now: now, tick: time.Second, seq: now().UnixNano(),
+	a := &Agent{config: c, docker: d, now: now, tick: time.Second, seq: now().UnixNano(),
+		since: map[string]sinceOf{},
 		client: &http.Client{Timeout: dispatch.LongPoll + 35*time.Second, // the server may add 20 s to register a runner
 
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	a.readStatus()
+	return a
 }
 
 func (a *Agent) token() (string, error) {
@@ -115,23 +126,6 @@ func (a *Agent) token() (string, error) {
 		return "", errors.New("cannot read token file")
 	}
 	return token, nil
-}
-
-// ready reads the host gate; anything unclear means not ready.
-func (a *Agent) ready() bool {
-	if a.config.GateFile == "" {
-		return true
-	}
-	data, err := os.ReadFile(a.config.GateFile)
-	var gate struct {
-		Time  *float64 `json:"time"`
-		Drain *bool    `json:"drain"`
-	}
-	if err != nil || json.Unmarshal(data, &gate) != nil || gate.Time == nil || gate.Drain == nil {
-		return false
-	}
-	age := float64(a.now().UnixNano())/1e9 - *gate.Time
-	return !*gate.Drain && age <= gateMaxAge.Seconds() && age >= -gateMaxAge.Seconds()
 }
 
 // inspect returns the container status and the dispatch of its label.
@@ -293,10 +287,14 @@ func (a *Agent) Run(ctx context.Context) error {
 			cancel = nil
 			finish(r)
 		case <-ticker.C:
-			if cancel == nil {
+			if cancel == nil && a.config.StatusFile == "" {
 				continue
 			}
 			ready, slots := a.observe(ctx)
+			a.updateStatus(slots)
+			if cancel == nil {
+				continue
+			}
 			if ready == sent.Ready && slices.Equal(slots, sent.Slots) {
 				continue
 			}

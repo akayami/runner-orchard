@@ -62,3 +62,5 @@ jobs:
         run: bash linux/test_host_lock.sh
       - name: Console script syntax
         run: node --check internal/console/web/app.js
+      - name: GNOME indicator
+        run: node --test linux/gnome-indicator/test_state.mjs
