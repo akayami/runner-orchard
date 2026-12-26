@@ -1,0 +1,8 @@
+{
+  "uuid": "build-status@runner-orchard.github.io",
+  "name": "Build status",
+  "description": "Shows in the top bar whether this machine runs builds of Runner Orchard. Display only.",
+  "url": "https://github.com/akayami/runner-orchard",
+  "shell-version": ["51"],
+  "session-modes": ["gdm", "user", "unlock-dialog"]
+}

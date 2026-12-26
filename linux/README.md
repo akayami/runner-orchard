@@ -129,6 +129,13 @@ draining, the host takes no new jobs; running jobs finish. Do not put it in
 containers. The JIT configuration reaches the runner only through the
 container's stdin.
 
+`status_file` is optional: an absolute path (the packaged unit provides
+`/run/runner-orchard-agent/status.json`) where the agent rewrites one small
+public JSON object about once a second: the time, whether the host accepts jobs
+and each slot's state with the time it entered it. It holds no secret, job name
+or repository. [gnome-indicator](gnome-indicator/README.md) shows it in the top
+bar of a GNOME desktop and its login screen.
+
 With an exclusive slot that stays static (see "Slots that cannot run together"),
 set `"on_demand": true` in `slots.json` and point `gate_file` at the gate's
 `gate.json`. The gate then leaves the build slots to the agent. The exclusive
