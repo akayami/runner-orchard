@@ -76,7 +76,8 @@ func TestViewExclusiveSlot(t *testing.T) {
 	store := r.pods[0].store
 	plan := r.pods[0].config.Plan
 	plan.Revision, plan.Hosts[0].Slots[1].Exclusive = 2, true
-	defer func() { plan.Hosts[0].Slots[1].Exclusive = false }() // the slice is shared
+	plan.Hosts[0].ExclusiveIdleSeconds = 300
+	defer func() { plan.Hosts[0].Slots[1].Exclusive, plan.Hosts[0].ExclusiveIdleSeconds = false, 0 }() // the slice is shared
 	if _, err := store.SavePlan(t.Context(), plan); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,24 @@ func TestViewExclusiveSlot(t *testing.T) {
 	r.poll()
 	if v, _ := r.view(); v.PlanHosts[0].Slots[1].Reason != "waits until the host is idle" {
 		t.Fatal(slots(v))
+	}
+	// Work the dispatcher did not start keeps the host busy too.
+	if _, err := store.pool.Exec(t.Context(), `UPDATE dispatches SET state = 'done', ended = now() - interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	r.online(busy("one", 0, true), free("two"))
+	if v, _ := r.view(); v.PlanHosts[0].Slots[1].Reason != "waits until the host is idle" {
+		t.Fatal(slots(v))
+	}
+	r.online(free("one"), free("two"))
+	// The host has to be idle for a while first.
+	for age, reason := range map[string]string{"1 minute": "waits until the host is idle", "6 minutes": ""} {
+		if _, err := store.pool.Exec(t.Context(), `UPDATE dispatches SET state = 'done', ended = now() - $1::text::interval`, age); err != nil {
+			t.Fatal(err)
+		}
+		if v, _ := r.view(); v.PlanHosts[0].Slots[1].Reason != reason {
+			t.Fatal(age, slots(v))
+		}
 	}
 }
 
@@ -153,6 +172,27 @@ func TestViewQueueAndSwappedJobs(t *testing.T) {
 		}
 	}
 	if len(v.History) != 2 || v.History[0].State != Done {
+		t.Fatal(body)
+	}
+}
+
+// Only labels of the plan reach the page, and one without a text has none.
+func TestLabelNotes(t *testing.T) {
+	r := newRig(t)
+	for _, p := range r.pods {
+		p.store.notes = map[string]string{"build": "normal builds", "gone": "no longer used"}
+	}
+	c := r.pods[0].config
+	for _, bad := range []map[string]string{{"build": "a", "Build": "b"}, {"build": strings.Repeat("x", 201)}} {
+		if c.LabelNotes = bad; c.Validate() == nil {
+			t.Error(bad)
+		}
+	}
+	if c.LabelNotes = map[string]string{"Build": "a"}; c.Validate() != nil || c.LabelNotes["build"] != "a" {
+		t.Error(c.LabelNotes)
+	}
+	v, body := r.view()
+	if len(v.LabelNotes) != 1 || v.LabelNotes["build"] != "normal builds" {
 		t.Fatal(body)
 	}
 }

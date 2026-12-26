@@ -25,7 +25,8 @@ const (
 // two pods agree on delays.
 type Store struct {
 	pool   *pgxpool.Pool
-	hosted *Hosted // nil without a github host
+	notes  map[string]string // texts for labels
+	hosted *Hosted           // nil without a github host
 }
 
 // ErrOldRequest marks a poll that a newer one of the same host has replaced.
@@ -163,7 +164,7 @@ func (s *Store) Reserve(ctx context.Context, plan string, jobs []Job, observed t
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockReserve); err != nil {
 			return err
 		}
-		in := Input{Hosts: map[string]HostStatus{}, LastEnded: map[string]time.Time{}, Avoid: map[int64]map[string]bool{}}
+		in := Input{Hosts: map[string]HostStatus{}, Avoid: map[int64]map[string]bool{}}
 		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&in.Now); err != nil {
 			return err
 		}
@@ -184,13 +185,7 @@ func (s *Store) Reserve(ctx context.Context, plan string, jobs []Job, observed t
 			}
 			in.Hosted = state.room
 		}
-		rows, err := tx.Query(ctx, `SELECT host, max(ended) FROM dispatches WHERE ended > now() - interval '2 hours' GROUP BY host`)
-		if err != nil {
-			return err
-		}
-		var host string
-		var at time.Time
-		if _, err := pgx.ForEachRow(rows, []any{&host, &at}, func() error { in.LastEnded[host] = at; return nil }); err != nil {
+		if err := loadLastEnded(ctx, tx, &in); err != nil {
 			return err
 		}
 		for _, job := range jobs {
@@ -221,6 +216,19 @@ func (s *Store) Reserve(ctx context.Context, plan string, jobs []Job, observed t
 		return nil, err
 	}
 	return out, nil
+}
+
+// loadLastEnded reads when each host last ended a runner.
+func loadLastEnded(ctx context.Context, q querier, in *Input) error {
+	rows, err := q.Query(ctx, `SELECT host, max(ended) FROM dispatches WHERE ended > now() - interval '2 hours' GROUP BY host`)
+	if err != nil {
+		return err
+	}
+	in.LastEnded = map[string]time.Time{}
+	var host string
+	var at time.Time
+	_, err = pgx.ForEachRow(rows, []any{&host, &at}, func() error { in.LastEnded[host] = at; return nil })
+	return err
 }
 
 // loadHosts reads the live state. A slot the agent does not report as free is

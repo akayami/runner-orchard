@@ -197,13 +197,17 @@ supervisor. The console never grants routing permissions from telemetry alone.
 ## Dispatch view
 
 With `"dispatch_url"` in the console configuration, the page has a "Dispatch"
-view: the tiers in order with their hosts, overflow delay, `only_without` note
-and slots (free, starting, busy or unavailable and why), the queued jobs with
-their waiting time and what each waits for, and recent jobs with host, wait,
-duration, result and a GitHub link. A github host shows GitHub's machine state:
-its state and reason, dollars used and limits for today and the month, and how
-old the usage report is. Without the
-key the view is hidden.
+view. Tiers are cards in their order, with their machines inside, and the workers
+(slots) inside those. A tier says when it is used, and the github tier how much of
+the day and month limit is spent. A machine shows its state and why, when it was
+last seen and its free workers; a busy worker shows its job, repository, running
+time and link. Below are the queued jobs with what each waits for, and recent jobs
+with host, wait, duration, result and a GitHub link.
+
+What a label means comes from `label_notes` in the dispatcher's configuration
+(label to text, at most 100 labels and 200 bytes each). The page lists the labels of the plan under
+"What the labels mean" and shows the texts on each worker; a label without a text
+is only named. Without `dispatch_url` the view is hidden.
 
 ```json
 "dispatch_url": "http://runner-orchard-dispatch.runner-orchard.svc.cluster.local:8080"

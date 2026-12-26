@@ -27,6 +27,7 @@
     "month_limit_usd": 9,
     "day_limit_usd": 2
   },
+  "label_notes": {"linux-build": "normal Linux builds"},
   "plan": {
     "revision": 1,
     "hosts": [

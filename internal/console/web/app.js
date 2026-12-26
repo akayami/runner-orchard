@@ -44,21 +44,61 @@ function jobCell(job){const td=el('td');td.append(jobLink(job.name,job.url),el('
 const checking=(e,now)=>between(e.ended,now)<300;
 function pastJobCell(e,now){if(e.confirmed||e.state!=='done')return jobCell(e);const td=el('td',checking(e,now)?'Job not known yet':'Unknown job');td.append(el('small',e.repository+' · runner started for "'+e.name+'"'));return td;}
 const usd=n=>Number.isFinite(n)?'$'+n.toFixed(2):'—';
-function hostedText(h,d){const x=h.hosted;if(!x)return '';const parts=[x.state+(x.reason?' · '+x.reason:''),usd(x.day_usd)+' of '+usd(x.day_limit_usd)+' today, '+usd(x.month_usd)+' of '+usd(x.month_limit_usd)+' this month'];if(x.usage_read)parts.push('usage read '+span(between(x.usage_read,d.now))+' ago');return parts.join(' · ');}
-function slotRow(s,now){const li=el('li'),head=el('div',undefined,'slot-head');head.append(el('strong',s.name),el('span',s.state,'pill slot-'+s.state));li.append(head,el('small',(s.labels||[]).join(' · ')));
- if(s.job){const p=el('small');p.append(jobLink(s.job.name,s.job.url),' · '+s.job.repository+(s.job.started?' · '+span(between(s.job.started,now)):'')+(s.state==='busy'&&!s.job.confirmed?' · job not confirmed':''));li.append(p);}else if(s.reason)li.append(el('small',s.reason,'reason'));return li;}
-function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));$('tiers').replaceChildren();
- d.tiers.forEach((tier,i)=>{const box=el('div',undefined,'tier'),title=el('h3',(i+1)+'. '+tier.name);title.append(el('small',tier.only_without?'used only while '+tier.only_without+' is used up, cannot be used or is off':tier.overflow_delay_seconds?'used after a job waited '+span(tier.overflow_delay_seconds)+' while earlier tiers are busy':'used without delay'));const grid=el('div',undefined,'hosts');
- for(const name of tier.hosts){const h=hosts.get(name);if(!h)continue;const card=el('article',undefined,'host'),top=el('div',undefined,'host-top');top.append(el('strong',h.name),el('span',h.ready?'ready':'not ready','pill '+(h.ready?'':'unknown')));card.append(top,el('small',h.kind==='github'?'GitHub machines · '+hostedText(h,d):h.kind==='kubernetes'?'Kubernetes':'Agent · '+(h.seen?'last report '+span(between(h.seen,d.now))+' ago':'never connected'),'muted'));const list=el('ul',undefined,'slots');for(const s of h.slots)list.append(slotRow(s,d.now));card.append(list);grid.append(card);}
- box.append(title,grid);$('tiers').append(box);});
- const queued=$('queued');queued.replaceChildren();for(const j of d.queued_jobs){const tr=el('tr'),job=jobCell(j);if(j.reason)job.append(el('small',j.reason,'reason'));tr.append(job,cell((j.labels||[]).join(' · '),'Labels'),cell(span(between(j.since,d.now)),'Waiting'));queued.append(tr);}
+const words=n=>n<60?n+' seconds':n===60?'1 minute':n%60?span(n):n/60+' minutes';
+const count=(n,one)=>n+' '+one+(n===1?'':'s');
+// Tiers contain machines, machines contain workers (slots). Each card has its own id.
+const cardId=(...parts)=>parts.join(':'); // no name has a colon
+function whenUsed(tier,first){const after=words(tier.overflow_delay_seconds||0);
+ if(tier.only_without)return 'Only while '+tier.only_without+' is used up, cannot be used or is off. Jobs '+tier.only_without+' does not serve come here'+(tier.overflow_delay_seconds?' after '+after:'')+'.';
+ if(first)return 'Used first.';
+ return tier.overflow_delay_seconds?'After '+after+' while suitable earlier machines are busy, sooner when they are away.':'Used when no suitable earlier worker is free.';}
+function meter(label,used,limit){const box=el('div',undefined,'budget'),bar=el('div',undefined,'bar'),fill=el('span');const share=Math.max(0,Math.min(100,used/limit*100));fill.style.width=share+'%';if(share>85)fill.className='hot';bar.append(fill);box.append(el('span',label+' '+usd(used)+' of '+usd(limit)),bar);return box;}
+function machineState(h,d){const count=state=>h.slots.filter(s=>s.state===state).length,busy=count('busy'),starting=count('starting');
+ if(!h.ready){const reasons=[...new Set(h.slots.filter(s=>s.state==='unavailable').map(s=>s.reason))];
+  if(h.hosted)return ['unavailable',h.hosted.state,h.hosted.reason||''];
+  if(!h.seen||between(h.seen,d.now)>45)return ['unavailable','not connected',h.seen?'':'never connected'];
+  return ['unavailable','not taking jobs',reasons.join('; ')||'desktop in use or drained'];}
+ if(busy||starting)return ['busy',busy===h.slots.length?'busy':[busy?busy+' of '+h.slots.length+' busy':'',starting?starting+' starting':''].filter(Boolean).join(', '),''];
+ return h.slots.length&&!count('free')?['unavailable',h.slots.every(s=>s.reason==='slot in use by something else')?'in use elsewhere':'no free worker','']:['free','ready',''];}
+const labelNotes=d=>{const notes=new Map(Object.entries(d.label_notes||{}));return {get:label=>notes.get(label.toLowerCase())};};
+function workerCard(h,s,d){const key=cardId('worker',h.name,s.name),card=el('li',undefined,'worker worker-'+s.state),head=el('div',undefined,'card-head');card.id=key;
+ head.append(el('h5',s.name),el('span',s.state,'pill slot-'+s.state));card.append(head);
+ if(s.job){const e=s.job;const p=el('p',undefined,'worker-job'),link=jobLink(e.name,e.url);link.id=key+':job:'+e.id;p.append(link);card.append(p,el('small',[e.repository,s.state==='busy'&&e.started?'running '+span(between(e.started,d.now)):'',s.state==='busy'&&!e.confirmed?'job not confirmed':''].filter(Boolean).join(' · ')));}
+ else if(s.reason&&s.reason!=='agent not connected'&&!(h.hosted&&s.reason.startsWith(h.hosted.state+':')))card.append(el('small',s.reason,'reason'));
+ const notes=labelNotes(d),labels=[...(s.labels||[])].sort((a,b)=>!notes.get(a)-!notes.get(b));
+ if(labels.length){const box=el('details',undefined,'labels'),sum=el('summary');box.id=key+':labels';sum.id=key+':summary';const known=labels.filter(l=>notes.get(l));
+  if(known.length)for(const l of known){const chip=el('span',l,'chip');chip.title=notes.get(l);sum.append(chip,' ');}else sum.append('Labels');
+  sum.setAttribute('aria-label','Labels of '+s.name+(known.length?': '+known.join(', '):''));box.append(sum,labelList(labels,notes));card.append(box);}
+ return card;}
+// Labels with the same text share a row; those without one share the last.
+function labelList(labels,notes){const groups=new Map();for(const l of labels){const text=notes.get(l)||'';if(!groups.has(text))groups.set(text,[]);groups.get(text).push(l);}
+ const dl=el('dl',undefined,'label-list');for(const [text,names]of [...groups].sort((a,b)=>!a[0]-!b[0]||a[1].length-b[1].length)){const row=el('div');const dt=el('dt');names.forEach((name,i)=>dt.append(el('span',name+(i<names.length-1?',':'')),' '));row.append(dt);if(text)row.append(el('dd',text));dl.append(row);}return dl;}
+function machineCard(h,d){const card=el('article',undefined,'machine'),head=el('div',undefined,'card-head'),[look,word,why]=machineState(h,d);card.id=cardId('machine',h.name);card.dataset.machine=h.name;
+ const free=h.slots.filter(s=>s.state==='free').length,title=el('h4',h.name);title.id=card.id+':name';card.setAttribute('aria-labelledby',title.id);
+ head.append(title,el('span',word,'pill slot-'+look),el('small',[why,free+' of '+count(h.slots.length,'worker')+' free',h.kind==='kubernetes'?'Kubernetes':h.kind==='github'?(h.hosted&&h.hosted.usage_read?'cost read '+span(between(h.hosted.usage_read,d.now))+' ago':'GitHub'):h.seen?'last seen '+span(between(h.seen,d.now))+' ago':''].filter(Boolean).join(' · ')));
+ const list=el('ul',undefined,'workers');for(const s of h.slots)list.append(workerCard(h,s,d));card.append(head,list);return card;}
+function tierCard(tier,i,hosts,d){const box=el('section',undefined,'tier'),head=el('div',undefined,'card-head'),title=el('h3',(i+1)+'. '+tier.name);box.id=cardId('tier',tier.name);title.id=box.id+':name';box.setAttribute('aria-labelledby',title.id);head.append(title,el('small',whenUsed(tier,i===0)));box.append(head);
+ const machines=el('div',undefined,'machines');for(const name of tier.hosts){const h=hosts.get(name);if(!h)continue;if(h.hosted&&h.hosted.month_limit_usd){const money=el('div',undefined,'budgets');if(h.hosted.usage_read)money.append(meter('Today',h.hosted.day_usd,h.hosted.day_limit_usd),meter('This month',h.hosted.month_usd,h.hosted.month_limit_usd));else money.append(el('span','Cost not known yet, limits '+usd(h.hosted.day_limit_usd)+' a day and '+usd(h.hosted.month_limit_usd)+' a month'));head.append(money);}machines.append(machineCard(h,d));}
+ box.append(machines);return box;}
+function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
+ // The cards are built anew every time: keep what is folded out and the focus.
+ const open=[...document.querySelectorAll('#tiers details[open]')].map(n=>n.id),focus=$('dispatch-view').contains(document.activeElement)?document.activeElement.id:'';
+ $('tiers').replaceChildren(...d.tiers.map((tier,i)=>tierCard(tier,i,hosts,d)));
+ for(const id of open)if($(id))$(id).open=true;
+ const notes=labelNotes(d),names=[...new Set(d.plan_hosts.flatMap(h=>h.slots.flatMap(s=>s.labels||[])))].sort((a,b)=>!notes.get(a)-!notes.get(b)||a.localeCompare(b));
+ $('legend').hidden=!names.length;$('legend-list').replaceChildren(labelList(names,notes));
+ const alert=$('queue-alert');if(focus==='queue-alert'&&!d.queued_total)$('queue-title').focus();alert.hidden=!d.queued_total;alert.textContent=count(d.queued_total,'job')+' waiting ↓';$('queue-section').classList.toggle('has-queue',d.queued_total>0);
+ const queued=$('queued');queued.replaceChildren();for(const j of d.queued_jobs){const tr=el('tr'),job=jobCell(j);job.firstChild.id='queued:'+j.id;if(j.reason)job.append(el('small',j.reason,'reason'));tr.append(job,cell((j.labels||[]).join(' · '),'Labels'),cell(span(between(j.since,d.now)),'Waiting'));queued.append(tr);}
  if(!d.queued_jobs.length)noRows(queued,d.queue_observed?'No queued jobs.':'The queue has not been read yet.',3);
  $('queue-note').textContent=d.queued_total>d.queued_jobs.length?'Showing '+d.queued_jobs.length+' of '+d.queued_total:d.queued_total+' waiting';
  const history=$('history');history.replaceChildren();for(const e of d.history){const tr=el('tr'),result=el('td'),word=e.conclusion||(e.state!=='done'?e.state:checking(e,d.now)?'checking result':'result unknown');result.dataset.label='Result';result.append(el('span',word.replaceAll('_',' '),'pill '+(word==='success'?'':word==='failure'||word==='failed'?'offline':'unknown')));if(e.reason)result.append(el('small',e.reason));
- tr.append(pastJobCell(e,d.now),cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
- if(!d.history.length)noRows(history,'No finished jobs yet.',5);}
+ const past=pastJobCell(e,d.now),link=past.querySelector('a');if(link)link.id='history:'+e.id;tr.append(past,cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
+ if(!d.history.length)noRows(history,'No finished jobs yet.',5);
+ // A focused item that is gone hands the focus to its worker or its section.
+ if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary')||$('tiers-title'):$(focus.startsWith('history:')?'history-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
 function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);}
- $('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}
+ // Only a changed message is announced again.
+ if([...$('dispatch-errors').children].map(n=>n.textContent).join('\n')!==list.join('\n'))$('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}
 let dispatchData=null;
 async function refreshDispatch(){
  try{const r=await fetch('/api/dispatch');if(!r.ok)throw Error('HTTP '+r.status);const v=await r.json();$('views').hidden=!v.configured;if(!v.configured){showView();return;}
@@ -66,5 +106,6 @@ async function refreshDispatch(){
  dispatchProblems(v.data,v.error&&v.error+(dispatchData?' Showing data from '+new Date(dispatchData.now).toLocaleTimeString()+'.':''));}
  catch(e){if(!$('views').hidden)dispatchProblems(null,'Console unavailable: '+e.message+'. Displayed values may be old.');}
  showView();}
-function showView(){const on=location.hash==='#dispatch'&&!$('views').hidden;$('dispatch-view').hidden=!on;$('fleet-view').hidden=on;for(const a of $('views').children){if(a.hash===(on?'#dispatch':'#fleet'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}}
+$('queue-alert').addEventListener('click',()=>{$('queue-section').scrollIntoView();$('queue-title').focus({preventScroll:true});});
+function showView(){const on=location.hash==='#dispatch'&&!$('views').hidden;$('dispatch-view').hidden=!on;$('fleet-view').hidden=on;document.body.classList.toggle('wide',on);for(const a of $('views').children){if(a.hash===(on?'#dispatch':'#fleet'))a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');}}
 addEventListener('hashchange',showView);refreshDispatch();setInterval(refreshDispatch,10000);

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,7 +28,9 @@ type Config struct {
 	App                 *App        `json:"github_app,omitempty"`
 	Kubernetes          *KubeConfig `json:"kubernetes,omitempty"`
 	Hosted              *Hosted     `json:"github_hosted,omitempty"`
-	Plan                Plan        `json:"plan"`
+	// LabelNotes says in a few words what a label means, for the Dispatch view.
+	LabelNotes map[string]string `json:"label_notes,omitempty"`
+	Plan       Plan              `json:"plan"`
 }
 
 // App selects GitHub App credentials instead of GITHUB_TOKEN.
@@ -64,6 +67,18 @@ func (c *Config) Validate() error {
 	if c.PollSeconds < 5 || c.PollSeconds > 300 || c.ClaimTimeoutSeconds < 30 || c.ClaimTimeoutSeconds > 3600 {
 		return fmt.Errorf("poll_seconds must be 5-300 and claim_timeout_seconds 30-3600")
 	}
+	if len(c.LabelNotes) > 100 {
+		return fmt.Errorf("at most 100 label_notes are allowed")
+	}
+	notes := map[string]string{} // labels match in any case
+	for label, text := range c.LabelNotes {
+		key := strings.ToLower(label)
+		if _, twice := notes[key]; twice || len(text) > 200 {
+			return fmt.Errorf("label_notes: %q is there twice or longer than 200 bytes", label)
+		}
+		notes[key] = text
+	}
+	c.LabelNotes = notes
 	if len(c.Repositories) == 0 || len(c.Repositories) > 32 {
 		return fmt.Errorf("1-32 repositories are required")
 	}
@@ -150,7 +165,7 @@ type Dispatcher struct {
 }
 
 func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
-	store.hosted = config.Hosted
+	store.hosted, store.notes = config.Hosted, config.LabelNotes
 	return &Dispatcher{config: config, store: store, github: github, kube: kube, groups: map[string]int64{}, pollErrs: map[string]string{}}
 }
 

@@ -322,9 +322,9 @@ func (in Input) why(job Job) string {
 			continue
 		}
 		if in.servesInTiers(in.Plan.Tiers[:i], job) {
-			return fmt.Sprintf("earlier machines are busy; %s after %s", tier.Name, delay)
+			return fmt.Sprintf("earlier machines are busy; %s after %s", tier.Name, inWords(delay))
 		}
-		return fmt.Sprintf("no earlier machine can take it now; %s after %s", tier.Name, delay)
+		return fmt.Sprintf("no earlier machine can take it now; %s after %s", tier.Name, inWords(delay))
 	}
 	for i, tier := range in.Plan.Tiers {
 		if !in.skipped(tier, job) && in.servesInTiers(in.Plan.Tiers[i:i+1], job) {
@@ -421,4 +421,16 @@ func (in Input) live(h Host) bool {
 		return false
 	}
 	return in.Now.Sub(st.Seen) <= HostFresh
+}
+
+// inWords writes a delay for people: "10 minutes", "90 seconds".
+func inWords(d time.Duration) string {
+	n, unit := int(d/time.Second), "second"
+	if n > 0 && n%60 == 0 {
+		n, unit = n/60, "minute"
+	}
+	if n != 1 {
+		unit += "s"
+	}
+	return fmt.Sprint(n, " ", unit)
 }
