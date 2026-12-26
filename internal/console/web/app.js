@@ -40,6 +40,9 @@ const between=(from,to)=>(new Date(to)-new Date(from))/1000;
 const cell=(text,label)=>{const td=el('td',text);if(label)td.dataset.label=label;return td;};
 const noRows=(body,text,columns)=>{const tr=el('tr'),td=el('td',text);td.colSpan=columns;tr.append(td);body.append(tr);};
 function jobCell(job){const td=el('td');td.append(jobLink(job.name,job.url),el('small',job.repository+(job.confirmed===false?' · job not confirmed':'')));return td;}
+// A job no poll saw is looked up for a few minutes after its runner ended.
+const checking=(e,now)=>between(e.ended,now)<300;
+function pastJobCell(e,now){if(e.confirmed||e.state!=='done')return jobCell(e);const td=el('td',checking(e,now)?'Job not known yet':'Unknown job');td.append(el('small',e.repository+' · runner started for "'+e.name+'"'));return td;}
 const usd=n=>Number.isFinite(n)?'$'+n.toFixed(2):'—';
 function hostedText(h,d){const x=h.hosted;if(!x)return '';const parts=[x.state+(x.reason?' · '+x.reason:''),usd(x.day_usd)+' of '+usd(x.day_limit_usd)+' today, '+usd(x.month_usd)+' of '+usd(x.month_limit_usd)+' this month'];if(x.usage_read)parts.push('usage read '+span(between(x.usage_read,d.now))+' ago');return parts.join(' · ');}
 function slotRow(s,now){const li=el('li'),head=el('div',undefined,'slot-head');head.append(el('strong',s.name),el('span',s.state,'pill slot-'+s.state));li.append(head,el('small',(s.labels||[]).join(' · ')));
@@ -51,8 +54,8 @@ function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
  const queued=$('queued');queued.replaceChildren();for(const j of d.queued_jobs){const tr=el('tr'),job=jobCell(j);if(j.reason)job.append(el('small',j.reason,'reason'));tr.append(job,cell((j.labels||[]).join(' · '),'Labels'),cell(span(between(j.since,d.now)),'Waiting'));queued.append(tr);}
  if(!d.queued_jobs.length)noRows(queued,d.queue_observed?'No queued jobs.':'The queue has not been read yet.',3);
  $('queue-note').textContent=d.queued_total>d.queued_jobs.length?'Showing '+d.queued_jobs.length+' of '+d.queued_total:d.queued_total+' waiting';
- const history=$('history');history.replaceChildren();for(const e of d.history){const tr=el('tr'),result=el('td'),word=e.conclusion||e.state;result.dataset.label='Result';result.append(el('span',word.replaceAll('_',' '),'pill '+(word==='success'||word==='done'?'':word==='failure'||word==='failed'?'offline':'unknown')));if(e.reason)result.append(el('small',e.reason));
- tr.append(jobCell(e),cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
+ const history=$('history');history.replaceChildren();for(const e of d.history){const tr=el('tr'),result=el('td'),word=e.conclusion||(e.state!=='done'?e.state:checking(e,d.now)?'checking result':'result unknown');result.dataset.label='Result';result.append(el('span',word.replaceAll('_',' '),'pill '+(word==='success'?'':word==='failure'||word==='failed'?'offline':'unknown')));if(e.reason)result.append(el('small',e.reason));
+ tr.append(pastJobCell(e,d.now),cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
  if(!d.history.length)noRows(history,'No finished jobs yet.',5);}
 function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);}
  $('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}

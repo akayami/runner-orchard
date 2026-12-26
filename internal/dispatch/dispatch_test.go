@@ -81,6 +81,8 @@ type fakeGitHub struct {
 	startErr   error
 	spent      fleet.Usage
 	usageReads int
+	had        map[int64]fleet.RunningJob // by runner, for RunnerJob
+	lookups    int
 }
 
 func newFake() *fakeGitHub {
@@ -144,6 +146,13 @@ func (g *fakeGitHub) Job(_ context.Context, _ string, id int64) (fleet.JobResult
 	g.reads++
 	job, ok := g.results[id]
 	return job, ok, g.jobErr
+}
+func (g *fakeGitHub) RunnerJob(_ context.Context, _ string, _, runner int64) (fleet.RunningJob, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lookups++
+	job, ok := g.had[runner]
+	return job, ok, nil
 }
 func (g *fakeGitHub) Remaining() int { return 5000 }
 func (g *fakeGitHub) StartWorkflow(_ context.Context, repo, workflow, ref string, inputs map[string]string) error {

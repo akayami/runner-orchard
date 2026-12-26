@@ -147,12 +147,15 @@ token that works once, for one dispatch, until it expires.
 ## The job a runner really had
 
 GitHub may give a runner another matching job than the one it was started for.
-A poll records the job it sees on each runner, and after the dispatch ends the
-dispatcher reads that job's conclusion (`GET /repos/{repo}/actions/jobs/{id}`):
-at most 8 tries with doubling waits from 30 s, and none below 1500 requests
-left. A job that starts and ends between two polls is not seen; the history then
-names the job the runner was started for, as "job not confirmed", with the
-dispatch's own result. This changes nothing about which job is started where.
+A poll records the job it sees on each runner, also a finished one while its run
+goes on, and after the dispatch ends the dispatcher reads that job's conclusion
+(`GET /repos/{repo}/actions/jobs/{id}`): at most 8 tries with doubling waits from
+30 s, and none below 1500 requests left. For a runner whose job no poll saw, it
+looks for the runner in the run of the job it was started for: at most 3 tries,
+and only within 7 days. If that finds nothing, for example because the runner took
+the last job of another run, the history shows "Unknown job" and "result
+unknown", and names the job the runner was started for.
+This changes nothing about which job is started where.
 
 The tables are upgraded at start by adding columns, so old and new pods can run
 together. The queue list is empty until a new pod has polled.

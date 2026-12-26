@@ -24,16 +24,19 @@ type QueuedJob struct {
 	Fork   bool
 }
 
-// RunningJob is a job a runner has now. GitHub may give a runner another
+// RunningJob is a job a runner has or had. GitHub may give a runner another
 // matching job than the one it was started for.
 type RunningJob struct {
 	RunnerID, ID          int64
 	Repository, Name, URL string
 	Created, Started      time.Time
+	Conclusion            string // empty while it runs
+	Completed             time.Time
 }
 
 // JobResult is a job as GitHub knows it at the moment.
 type JobResult struct {
+	RunID      int64     `json:"run_id"`
 	Status     string    `json:"status"`
 	Conclusion string    `json:"conclusion"`
 	Created    time.Time `json:"created_at"`
@@ -41,7 +44,9 @@ type JobResult struct {
 	Completed  time.Time `json:"completed_at"`
 }
 
-// Queue is one repository's waiting jobs and the runners at work. Complete is
+// Queue is one repository's waiting jobs and the runners at work. Running also
+// has the finished jobs of runs that go on: a short job may begin and end between
+// two polls. Complete is
 // false when a bound cut the scan short: a job missing here may still wait.
 type Queue struct {
 	Jobs     []QueuedJob
@@ -87,7 +92,7 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 				}
 				seen[run.ID] = true
 				fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
-				if err := g.queuedJobs(ctx, repo, run.ID, fork, &out); err != nil {
+				if err := g.jobs(ctx, repo, run.ID, "latest", fork, &out); err != nil {
 					return out, err
 				}
 			}
@@ -99,7 +104,8 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 	return out, nil
 }
 
-func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, fork bool, out *Queue) error {
+// jobs adds the jobs of one run; filter is "latest", or "all" with earlier attempts.
+func (g *GitHub) jobs(ctx context.Context, repo string, run int64, filter string, fork bool, out *Queue) error {
 	for page := 1; page <= 10; page++ {
 		var data struct {
 			Jobs []struct {
@@ -111,16 +117,19 @@ func (g *GitHub) queuedJobs(ctx context.Context, repo string, run int64, fork bo
 				JobResult
 			} `json:"jobs"`
 		}
-		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d", repo, run, page), &data); err != nil {
+		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=%s&per_page=100&page=%d", repo, run, filter, page), &data); err != nil {
 			return err
 		}
 		for _, j := range data.Jobs {
 			switch {
 			case j.Status == "queued":
 				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels, Fork: fork})
-			case j.Status == "in_progress" && j.RunnerID > 0:
-				out.Busy = append(out.Busy, j.RunnerID)
-				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Created: j.Created, Started: j.Started})
+			case (j.Status == "in_progress" || j.Status == "completed") && j.RunnerID > 0:
+				if j.Status == "in_progress" {
+					out.Busy = append(out.Busy, j.RunnerID)
+					j.Conclusion, j.Completed = "", time.Time{}
+				}
+				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Created: j.Created, Started: j.Started, Conclusion: j.Conclusion, Completed: j.Completed})
 			}
 		}
 		if len(data.Jobs) < 100 {
@@ -205,6 +214,25 @@ func (g *GitHub) Job(ctx context.Context, repo string, id int64) (job JobResult,
 		return job, false, nil
 	}
 	return job, err == nil, err
+}
+
+// RunnerJob finds the job a runner had, in the run of the job it was started for.
+// It costs two requests or more.
+func (g *GitHub) RunnerJob(ctx context.Context, repo string, job, runner int64) (RunningJob, bool, error) {
+	started, found, err := g.Job(ctx, repo, job)
+	if err != nil || !found || started.RunID <= 0 {
+		return RunningJob{}, false, err
+	}
+	var q Queue
+	if err := g.jobs(ctx, repo, started.RunID, "all", false, &q); err != nil {
+		return RunningJob{}, false, err
+	}
+	for _, j := range q.Running {
+		if j.RunnerID == runner {
+			return j, true, nil
+		}
+	}
+	return RunningJob{}, false, nil
 }
 
 // call sends one uncached request. It does not wait for a running poll.
