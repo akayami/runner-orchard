@@ -107,7 +107,7 @@ func (s *Store) entries(ctx context.Context, where string) ([]Entry, error) {
 	return out, err
 }
 
-// Ran records which job each runner has.
+// Ran records which job each runner has or had, and the result of a finished one.
 func (s *Store) Ran(ctx context.Context, jobs []fleet.RunningJob) error {
 	at := func(t time.Time) *time.Time {
 		if t.IsZero() {
@@ -116,8 +116,10 @@ func (s *Store) Ran(ctx context.Context, jobs []fleet.RunningJob) error {
 		return &t
 	}
 	for _, j := range jobs {
-		if _, err := s.pool.Exec(ctx, `UPDATE dispatches SET run_job_id = $2, run_repository = $3, run_job_name = $4, run_url = $5, run_queued_at = $6, run_started_at = $7
-			WHERE runner_id = $1 AND runner_id > 0 AND run_job_id IS DISTINCT FROM $2`, j.RunnerID, j.ID, j.Repository, j.Name, j.URL, at(j.Created), at(j.Started)); err != nil {
+		if _, err := s.pool.Exec(ctx, `UPDATE dispatches SET run_job_id = $2, run_repository = $3, run_job_name = $4, run_url = $5, run_queued_at = $6, run_started_at = $7,
+			conclusion = nullif($8, ''), run_completed_at = $9
+			WHERE runner_id = $1 AND runner_id > 0 AND (run_job_id IS DISTINCT FROM $2 OR coalesce(conclusion, '') = '' AND $8 <> '')`,
+			j.RunnerID, j.ID, j.Repository, j.Name, j.URL, at(j.Created), at(j.Started), j.Conclusion, at(j.Completed)); err != nil {
 			return err
 		}
 	}
@@ -128,16 +130,21 @@ type unresolved struct {
 	ID         int64
 	Repository string
 	JobID      int64
+	RunnerID   int64 // set when no poll saw the job; JobID is then the one it was started for
 }
 
 // Unresolved lists ended dispatches whose job result is not known. Each look
-// doubles the wait for the next, and there are at most 8.
+// doubles the wait for the next, and there are at most 8; for a job that no poll
+// saw at most 3, after the polls had a minute to see it.
 func (s *Store) Unresolved(ctx context.Context) ([]unresolved, error) {
 	rows, err := s.pool.Query(ctx, `UPDATE dispatches SET result_tries = result_tries + 1,
 		result_check = clock_timestamp() + interval '30 seconds' * power(2, result_tries)
-		WHERE id IN (SELECT id FROM dispatches WHERE run_job_id IS NOT NULL AND conclusion IS NULL AND result_tries < 8
-			AND result_check <= clock_timestamp() AND ended < clock_timestamp() - interval '10 seconds'
-			ORDER BY result_check, id LIMIT 5 FOR UPDATE SKIP LOCKED) RETURNING id, run_repository, run_job_id`)
+		WHERE id IN (SELECT id FROM dispatches WHERE conclusion IS NULL AND result_check <= clock_timestamp()
+			AND (run_job_id IS NOT NULL AND result_tries < 8 AND ended < clock_timestamp() - interval '10 seconds'
+				OR run_job_id IS NULL AND result_tries < 3 AND state = 'done' AND runner_id > 0
+				AND ended BETWEEN clock_timestamp() - interval '7 days' AND clock_timestamp() - interval '1 minute')
+			ORDER BY result_check, id LIMIT 5 FOR UPDATE SKIP LOCKED)
+		RETURNING id, coalesce(run_repository, repository), coalesce(run_job_id, job_id), CASE WHEN run_job_id IS NULL THEN runner_id ELSE 0 END`)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +157,7 @@ func (s *Store) SetResult(ctx context.Context, id int64, j fleet.JobResult) erro
 	if !j.Completed.IsZero() {
 		completed = &j.Completed
 	}
-	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET conclusion = $2, run_completed_at = $3 WHERE id = $1`, id, j.Conclusion, completed)
+	_, err := s.pool.Exec(ctx, `UPDATE dispatches SET conclusion = $2, run_completed_at = $3 WHERE id = $1 AND conclusion IS NULL`, id, j.Conclusion, completed)
 	return err
 }
 

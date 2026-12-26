@@ -157,6 +157,61 @@ func TestViewQueueAndSwappedJobs(t *testing.T) {
 	}
 }
 
+// Three jobs shorter than the time between two polls: one in a run that goes on,
+// one that was the last of its run, and one GitHub knows nothing about.
+func TestShortJobs(t *testing.T) {
+	r := newRig(t)
+	now := time.Now()
+	job := func(runner, id int64) fleet.RunningJob {
+		return fleet.RunningJob{RunnerID: runner, ID: id, Repository: "example/app", Name: fmt.Sprint("job ", id), URL: fmt.Sprint("https://github.com/example/app/runs/", id), Created: now, Started: now}
+	}
+	ran := func(id int64) int64 { // a runner for the job, gone before any poll
+		r.online(free("one"), free("two"))
+		r.queue(id)
+		r.poll()
+		order := r.report(0, true, free("one"), free("two")).Start[0]
+		runner := r.github.next
+		r.online(busy("one", order.Dispatch, true), free("two"))
+		r.github.set(func() { r.github.queue = nil; delete(r.github.names, runner) })
+		r.online(free("one"), free("two"))
+		return runner
+	}
+	result := fleet.JobResult{Status: "completed", Conclusion: "success", Started: now, Completed: now.Add(5 * time.Second)}
+	first := ran(1) // got job 11
+	seen := job(first, 11)
+	seen.Conclusion, seen.Completed = "success", now.Add(5*time.Second)
+	r.github.set(func() { r.github.running = []fleet.RunningJob{seen} })
+	r.poll()
+	r.github.set(func() { r.github.running = nil })
+	// A read that was under way and found nothing does not erase the result.
+	if err := r.pods[0].store.SetResult(t.Context(), 1, fleet.JobResult{}); err != nil {
+		t.Fatal(err)
+	}
+	second := ran(2) // got job 12
+	third := ran(3)
+	r.github.set(func() {
+		r.github.had = map[int64]fleet.RunningJob{second: job(second, 12)}
+		r.github.results = map[int64]fleet.JobResult{12: result}
+	})
+	for range 10 {
+		r.later("10 minutes")
+		r.reconcile()
+	}
+	v, body := r.view()
+	got := map[string]string{}
+	for _, e := range v.History {
+		got[e.Name] = fmt.Sprint(e.State, " ", e.Conclusion, " ", e.Confirmed, " ", e.URL != "")
+	}
+	if len(got) != 3 || got["job 11"] != "done success true true" || got["job 12"] != "done success true true" || got["job 3"] != "done  false false" {
+		t.Fatal(third, got, body)
+	}
+	// Lookups: once for job 12, three times for the unknown one. The result of job 11
+	// came with the poll; job 12's is read as for any other.
+	if r.github.lookups != 4 || r.github.reads != 1 {
+		t.Fatal("lookups", r.github.lookups, "reads", r.github.reads)
+	}
+}
+
 func TestResultReadsBackOff(t *testing.T) {
 	r := newRig(t)
 	r.online(free("one"), free("two"))

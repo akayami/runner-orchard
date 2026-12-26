@@ -54,6 +54,35 @@ func busyJob(id, runner int64) string {
 	return fmt.Sprintf(`{"id":%d,"status":"in_progress","runner_id":%d}`, id, runner)
 }
 
+func endedJob(id, runner int64) string {
+	return fmt.Sprintf(`{"id":%d,"name":"job %d","status":"completed","conclusion":"success","runner_id":%d}`, id, id, runner)
+}
+
+func TestRunnerJob(t *testing.T) {
+	g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/octo/app/actions/jobs/104":
+			w.Write([]byte(`{"id":104,"run_id":11,"status":"completed"}`))
+		case "/repos/octo/app/actions/runs/11/jobs":
+			if r.URL.Query().Get("filter") != "all" { // the runner may have served an earlier attempt
+				t.Error("filter")
+			}
+			w.Write([]byte(jobsBody(endedJob(104, 8), endedJob(105, 9))))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	// Runner 9 was started for job 104 and got job 105.
+	if j, found, err := g.RunnerJob(context.Background(), "octo/app", 104, 9); err != nil || !found || j.ID != 105 || j.Name != "job 105" || j.Repository != "octo/app" {
+		t.Fatal(j, found, err)
+	}
+	for _, c := range [][2]int64{{104, 10}, {999, 9}} {
+		if _, found, err := g.RunnerJob(context.Background(), "octo/app", c[0], c[1]); err != nil || found {
+			t.Fatal(c, found, err)
+		}
+	}
+}
+
 func TestQueue(t *testing.T) {
 	ctx := context.Background()
 
@@ -65,7 +94,7 @@ func TestQueue(t *testing.T) {
 			case strings.Contains(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") == "queued":
 				w.Write([]byte(runsBody(12)))
 			case strings.HasSuffix(r.URL.Path, "/runs/11/jobs"):
-				w.Write([]byte(jobsBody(queuedJob(101, "linux"), busyJob(102, 7))))
+				w.Write([]byte(jobsBody(queuedJob(101, "linux"), busyJob(102, 7), endedJob(104, 8), endedJob(105, 0))))
 			case strings.HasSuffix(r.URL.Path, "/runs/12/jobs"):
 				w.Write([]byte(jobsBody(queuedJob(103, "linux", "x64"))))
 			default:
@@ -80,7 +109,11 @@ func TestQueue(t *testing.T) {
 		if !q.Complete || len(q.Jobs) != 2 || len(q.Busy) != 1 || q.Busy[0] != 7 {
 			t.Fatalf("got %+v", q)
 		}
-		if len(q.Running) != 1 || q.Running[0].RunnerID != 7 || q.Running[0].ID != 102 || q.Running[0].Repository != "octo/app" {
+		// A job that ended between two polls is still in its run, but its runner is not busy.
+		if len(q.Running) != 2 || q.Running[1].RunnerID != 8 || q.Running[1].ID != 104 || q.Running[1].Conclusion != "success" || q.Running[0].Conclusion != "" {
+			t.Fatalf("running %+v", q.Running)
+		}
+		if q.Running[0].RunnerID != 7 || q.Running[0].ID != 102 || q.Running[0].Repository != "octo/app" {
 			t.Fatalf("running %+v", q.Running)
 		}
 		slices.SortFunc(q.Jobs, func(a, b QueuedJob) int { return cmp.Compare(a.ID, b.ID) })

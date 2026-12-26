@@ -119,6 +119,7 @@ type GitHub interface {
 	RunnerExists(ctx context.Context, org string, id int64) (exists, busy bool, err error)
 	DeleteRunner(ctx context.Context, org string, id int64) error
 	Job(ctx context.Context, repo string, id int64) (fleet.JobResult, bool, error)
+	RunnerJob(ctx context.Context, repo string, job, runner int64) (fleet.RunningJob, bool, error)
 	StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error
 	ActionsUsage(ctx context.Context, org string, now time.Time) (fleet.Usage, error)
 	Remaining() int
@@ -311,6 +312,14 @@ func (d *Dispatcher) results(ctx context.Context) error {
 	}
 	list, err := d.store.Unresolved(ctx)
 	for _, x := range list {
+		if x.RunnerID > 0 { // no poll saw its job
+			ran, found, e := d.github.RunnerJob(ctx, x.Repository, x.JobID, x.RunnerID)
+			if e == nil && found {
+				e = d.store.Ran(ctx, []fleet.RunningJob{ran})
+			}
+			err = errors.Join(err, e)
+			continue
+		}
 		job, found, e := d.github.Job(ctx, x.Repository, x.JobID)
 		switch {
 		case e != nil:
