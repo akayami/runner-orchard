@@ -173,6 +173,9 @@ token that works once, for one dispatch, until it expires.
   changes often: allow about 120 requests an hour for each pod and active run. A pod
   polls once a minute below 1500 requests left, every two minutes below 500.
   Watch `orchard_dispatch_github_requests_left`.
+- GitHub's lists of queued and running runs sometimes lack a waiting run for
+  minutes. Each poll therefore also looks at the 20 newest runs of a repository. A job
+  found only there twice is logged ("missing in GitHub's lists").
 - Agent token: `openssl rand -hex 32`; the plan gets its SHA-256
   (`printf %s TOKEN | sha256sum`). Use HTTPS between agent and dispatcher: answers
   contain runner credentials.

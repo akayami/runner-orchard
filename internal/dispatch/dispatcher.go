@@ -179,6 +179,7 @@ type Dispatcher struct {
 	mu       sync.Mutex
 	groups   map[string]int64
 	pollErrs map[string]string // repository -> last error
+	unlisted map[int64]bool    // waiting jobs that GitHub's lists lacked at the last poll
 	lastPoll time.Time
 	queued   int
 	waiting  []Job     // from the last poll, for slots that become free before the next
@@ -253,7 +254,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		return err
 	}
 	jobs, ids, busy, complete := []Job{}, []int64{}, []int64{}, []string{}
-	errs, running := map[string]string{}, []fleet.RunningJob{}
+	errs, running, unlisted := map[string]string{}, []fleet.RunningJob{}, map[int64]bool{}
 	repos := d.config.Repositories
 	if d.config.PrivateRepositories {
 		if err := d.repos.Refresh(ctx); err != nil {
@@ -274,6 +275,13 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		}
 		for _, j := range q.Jobs {
 			ids = append(ids, j.ID)
+			if j.Unlisted {
+				unlisted[j.ID] = true
+				// Once can be a run that started during this poll.
+				if d.unlisted[j.ID] {
+					log.Printf("job %d (%s): missing in GitHub's lists, found among the newest runs", j.ID, repo)
+				}
+			}
 			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels, Fork: j.Fork, Private: d.config.PrivateRepositories && d.repos.Private(repo)}
 			if plan.serves(job) {
 				jobs = append(jobs, job)
@@ -298,7 +306,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		return err
 	}
 	d.mu.Lock()
-	d.waiting, d.observed = jobs, observed
+	d.waiting, d.observed, d.unlisted = jobs, observed, unlisted
 	d.mu.Unlock()
 	// What the status shows is recorded last: its failure must not stop dispatching.
 	return errors.Join(d.reserve(ctx, jobs, observed), d.store.Ran(ctx, running),

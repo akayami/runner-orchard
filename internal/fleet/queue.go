@@ -24,6 +24,8 @@ type QueuedJob struct {
 	Name   string
 	Labels []string
 	Fork   bool
+	// Unlisted: GitHub's lists of queued and running runs lacked its run.
+	Unlisted bool
 }
 
 // RunningJob is a job a runner has or had. GitHub may give a runner another
@@ -65,6 +67,8 @@ var workflowName = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.ya?ml$`)
 // Queue lists the queued jobs of a repository. Runs in progress count too: a
 // job that needs another one is queued while its run is already in progress. Queued
 // runs come first: a run that starts in between is then in the second list.
+// GitHub's lists by status sometimes lack a waiting run for minutes. So the newest
+// runs of any status are read too, and those that are not over are looked at.
 func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 	out := Queue{Complete: true}
 	if !ValidScope("repos/" + repo) {
@@ -101,6 +105,23 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 			if len(runs.Runs) < 50 {
 				break
 			}
+		}
+	}
+	newest, err := g.Runs(ctx, repo, "", 1)
+	if err != nil {
+		return out, err
+	}
+	for _, run := range newest {
+		if seen[run.ID] || run.Status == "completed" {
+			continue
+		}
+		before := len(out.Jobs)
+		fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
+		if err := g.jobs(ctx, repo, run.ID, "latest", fork, &out); err != nil {
+			return out, err
+		}
+		for i := range out.Jobs[before:] {
+			out.Jobs[before+i].Unlisted = true
 		}
 	}
 	return out, nil

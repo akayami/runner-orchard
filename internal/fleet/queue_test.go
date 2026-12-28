@@ -23,6 +23,17 @@ func githubForTest(t *testing.T, handler http.Handler) *GitHub {
 	return g
 }
 
+// queueForTest also answers for the newest runs of any status.
+func queueForTest(t *testing.T, newest string, handler http.HandlerFunc) *GitHub {
+	return githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/actions/runs") && !r.URL.Query().Has("status") {
+			w.Write([]byte(newest))
+			return
+		}
+		handler(w, r)
+	}))
+}
+
 func runsBody(ids ...int64) string {
 	var b strings.Builder
 	b.WriteString(`{"workflow_runs":[`)
@@ -88,7 +99,7 @@ func TestQueue(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("queued jobs and runner ids", func(t *testing.T) {
-		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := queueForTest(t, runsBody(), (func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.Contains(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") == "in_progress":
 				w.Write([]byte(runsBody(11)))
@@ -129,7 +140,7 @@ func TestQueue(t *testing.T) {
 
 	t.Run("run listed in both statuses is walked once", func(t *testing.T) {
 		calls := 0
-		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := queueForTest(t, runsBody(), (func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.RawQuery, "status=") {
 				w.Write([]byte(runsBody(21)))
 				return
@@ -152,7 +163,7 @@ func TestQueue(t *testing.T) {
 	})
 
 	t.Run("more than 4 pages is incomplete", func(t *testing.T) {
-		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := queueForTest(t, runsBody(), (func(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(r.URL.RawQuery, "status=") {
 				if page := r.URL.Query().Get("page"); page != "" && page <= "4" {
 					runs := make([]string, 50)
@@ -175,7 +186,7 @@ func TestQueue(t *testing.T) {
 	})
 
 	t.Run("error", func(t *testing.T) {
-		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := queueForTest(t, runsBody(), (func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
 			w.Write([]byte("boom"))
 		}))
@@ -370,7 +381,7 @@ func TestQueueFork(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("fork, own repo and null head repository", func(t *testing.T) {
-		g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g := queueForTest(t, runsBody(), (func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case strings.Contains(r.URL.Path, "/actions/runs") && r.URL.Query().Get("status") == "queued":
 				w.Write([]byte(`{"workflow_runs":[{"id":11,"head_repository":{"full_name":"Octo/App"}},{"id":12,"head_repository":{"full_name":"octo/other"}},{"id":13}]}`))
@@ -529,4 +540,48 @@ func TestActionsUsage(t *testing.T) {
 			t.Fatal("invalid organization accepted")
 		}
 	})
+}
+
+// GitHub's lists by status can lack a waiting run for minutes.
+func TestQueueRunMissingInTheLists(t *testing.T) {
+	newest := `{"workflow_runs":[
+		{"id":14,"status":"completed","head_repository":{"full_name":"octo/app"}},
+		{"id":13,"status":"queued","head_repository":{"full_name":"octo/other"}},
+		{"id":12,"status":"queued","head_repository":{"full_name":"octo/app"}},
+		{"id":11,"status":"in_progress","head_repository":{"full_name":"octo/app"}}]}`
+	asked := map[string]int{}
+	g := queueForTest(t, newest, func(w http.ResponseWriter, r *http.Request) {
+		asked[r.URL.Path]++
+		switch {
+		case r.URL.Query().Get("status") == "in_progress":
+			w.Write([]byte(`{"workflow_runs":[{"id":11,"head_repository":{"full_name":"octo/app"}}]}`))
+		case r.URL.Query().Get("status") == "queued":
+			w.Write([]byte(runsBody()))
+		case strings.HasSuffix(r.URL.Path, "/runs/11/jobs"):
+			w.Write([]byte(jobsBody(queuedJob(101, "linux"))))
+		case strings.HasSuffix(r.URL.Path, "/runs/12/jobs"):
+			w.Write([]byte(jobsBody(queuedJob(102, "linux"), busyJob(103, 7))))
+		case strings.HasSuffix(r.URL.Path, "/runs/13/jobs"):
+			w.Write([]byte(jobsBody(queuedJob(104, "linux"))))
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	})
+	q, err := g.Queue(context.Background(), "octo/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]QueuedJob{}
+	for _, j := range q.Jobs {
+		got[j.ID] = j
+	}
+	if len(q.Jobs) != 3 || got[101].Unlisted || !got[102].Unlisted || got[102].Fork || !got[104].Fork {
+		t.Fatalf("jobs %+v", q.Jobs)
+	}
+	if len(q.Busy) != 1 || q.Busy[0] != 7 {
+		t.Fatalf("busy %v", q.Busy)
+	}
+	if n := asked["/repos/octo/app/actions/runs/11/jobs"]; n != 1 {
+		t.Fatalf("jobs of a listed run read %d times", n)
+	}
 }
