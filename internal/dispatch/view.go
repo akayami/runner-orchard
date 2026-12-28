@@ -64,6 +64,7 @@ type ViewQueued struct {
 	Labels     []string  `json:"labels"`
 	Since      time.Time `json:"since"`
 	Fork       bool      `json:"fork,omitempty"`
+	Private    bool      `json:"private,omitempty"`
 	Reason     string    `json:"reason,omitempty"` // what it waits for
 }
 
@@ -169,7 +170,7 @@ func (s *Store) SetResult(ctx context.Context, id int64, j fleet.JobResult) erro
 func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map[string]string, observed time.Time) error {
 	list := make([]ViewQueued, len(jobs))
 	for i, j := range jobs {
-		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Labels: j.Labels, Since: j.FirstSeen, Fork: j.Fork}
+		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Labels: j.Labels, Since: j.FirstSeen, Fork: j.Fork, Private: j.Private}
 	}
 	slices.SortStableFunc(list, func(a, b ViewQueued) int { return a.Since.Compare(b.Since) })
 	total := len(list)
@@ -227,7 +228,7 @@ func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 		in.Hosted = hosted.room
 	}
 	for _, q := range queued {
-		q.Reason = in.why(Job{Repository: q.Repository, Labels: q.Labels, Fork: q.Fork, FirstSeen: q.Since})
+		q.Reason = in.why(Job{Repository: q.Repository, Labels: q.Labels, Fork: q.Fork, Private: q.Private, FirstSeen: q.Since})
 		if slices.Contains(coming, q.ID) {
 			v.QueuedTotal--
 		} else {

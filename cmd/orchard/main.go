@@ -103,9 +103,21 @@ func run() error {
 		return fmt.Errorf("provisioning and worker control require a server-side GitHub credential")
 	}
 	github := fleet.NewGitHub(func() string { return token })
+	lists := []*fleet.RepositoryList{}
+	for _, scope := range c.Scopes {
+		if org, ok := strings.CutPrefix(scope, "orgs/"); ok && c.PrivateRepositories {
+			lists = append(lists, &fleet.RepositoryList{Org: org, Read: github.Repositories})
+		}
+	}
 	go func() {
 		for {
-			github.Poll(ctx, state, c.Scopes, c.Repositories)
+			repos := c.Repositories
+			for _, list := range lists {
+				state.Update("repositories/"+list.Org, nil, nil, list.Refresh(ctx))
+				repos = list.With(repos)
+			}
+			state.KeepJobs(repos)
+			github.Poll(ctx, state, c.Scopes, repos)
 			select {
 			case <-ctx.Done():
 				return

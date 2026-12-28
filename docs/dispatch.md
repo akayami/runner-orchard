@@ -21,6 +21,14 @@ both pods always use the same one. A pod writes its configured plan at start
 only when `revision` is higher than the stored one: **raise `revision` with every
 change.** `name` allows more than one plan later; only `default` is used now.
 
+With `private_repositories` in the configuration, the dispatcher reads the queues
+of every private repository of the organization that is not archived, besides the
+listed `repositories`. It reads the list every 5 minutes, so a new repository needs
+no change. In a slot, `"repositories": ["private"]` allows all of them (not on the
+github host, where every repository needs its own key). A repository that becomes
+public is no longer served. When GitHub does not return the list, the last one
+stays in use and the status shows the error.
+
 A job matches a slot when all its labels are among the slot's labels (ignoring
 case) and the slot allows its repository. GitHub does not say which runner group
 a queued job asks for; labels must therefore be enough to choose a slot.
@@ -100,9 +108,13 @@ and counts as a failed start, unless its job no longer waits.
 Slots with `free_disk` ask the workflow to remove preinstalled software first,
 before the runner takes the job. Do not let the labels of such a slot overlap
 with other github slots: a runner may take any matching job, so it would run on
-the wrong disk budget. A public repository's Actions minutes have no free
-discount, so they also count in the report's gross amount: the limit is reached
-a little earlier than the private usage alone suggests.
+the wrong disk budget.
+
+The limits compare with the list price of the free minutes used this month and
+today, not with money spent. Public repositories are left out: their minutes are
+free and do not come out of the organization's free minutes. While the list of
+repositories is unknown, every minute counts. The status shows the use of each
+repository, and what GitHub really billed for minutes (storage is not included).
 
 ## Agent protocol
 

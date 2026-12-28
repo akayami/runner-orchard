@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -81,6 +82,8 @@ type fakeGitHub struct {
 	startErr   error
 	spent      fleet.Usage
 	usageReads int
+	repos      []fleet.Repository
+	reposErr   error
 	had        map[int64]fleet.RunningJob // by runner, for RunnerJob
 	lookups    int
 }
@@ -166,6 +169,11 @@ func (g *fakeGitHub) StartWorkflow(_ context.Context, repo, workflow, ref string
 	}
 	g.started = append(g.started, inputs)
 	return nil
+}
+func (g *fakeGitHub) Repositories(context.Context, string) ([]fleet.Repository, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.repos), g.reposErr
 }
 func (g *fakeGitHub) ActionsUsage(context.Context, string, time.Time) (fleet.Usage, error) {
 	g.mu.Lock()
@@ -776,5 +784,55 @@ func TestFreedSlotGetsTheNextJobAtOnce(t *testing.T) {
 	}
 	if strings.Contains(r.states(), "9:") {
 		t.Fatal(r.states())
+	}
+}
+
+// Every private repository is served, a new one without a change; one that is not
+// private any more is not.
+func TestPrivateRepositories(t *testing.T) {
+	r := newRig(t)
+	plan := r.pods[0].config.Plan
+	plan.Revision = 2
+	for i := range plan.Hosts {
+		for j := range plan.Hosts[i].Slots {
+			plan.Hosts[i].Slots[j].Repositories = []string{AllPrivate}
+		}
+	}
+	for _, p := range r.pods {
+		p.config.Plan, p.config.Repositories, p.config.PrivateRepositories = plan, nil, true
+		if err := p.config.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.store.SavePlan(t.Context(), plan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bad := r.pods[0].config
+	bad.Repositories, bad.PrivateRepositories = []string{"example/app"}, false
+	if bad.Validate() == nil {
+		t.Fatal("private slots accepted without private_repositories")
+	}
+	r.online(free("one"), free("two"))
+	r.queue(1)
+	r.github.set(func() { r.github.repos = []fleet.Repository{{Name: "example/open", Visibility: "public"}} })
+	r.poll()
+	r.want("")
+	r.github.set(func() { r.github.repos = []fleet.Repository{{Name: "example/new", Visibility: "private"}} })
+	for _, p := range r.pods {
+		p.repos = &fleet.RepositoryList{Org: "example", Read: r.github.Repositories}
+	}
+	r.poll()
+	r.want("1:fast/one:reserved")
+	view, err := r.pods[0].store.View(t.Context(), plan)
+	if err != nil || len(view.QueueErrors) != 0 {
+		t.Fatal(view.QueueErrors, err)
+	}
+	r.github.set(func() { r.github.reposErr = errors.New("down") })
+	for _, p := range r.pods {
+		p.repos = &fleet.RepositoryList{Org: "example", Read: r.github.Repositories}
+	}
+	r.poll()
+	if view, err = r.pods[0].store.View(t.Context(), plan); err != nil || view.QueueErrors["list of repositories"] != "down" {
+		t.Fatal(view.QueueErrors, err)
 	}
 }

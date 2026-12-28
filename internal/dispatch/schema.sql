@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS github_usage (
   month_usd float8 NOT NULL,
   day_usd float8 NOT NULL
 );
+ALTER TABLE github_usage
+  ADD COLUMN IF NOT EXISTS billed_usd float8,
+  ADD COLUMN IF NOT EXISTS repositories jsonb;
 CREATE TABLE IF NOT EXISTS dispatches (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   job_id bigint NOT NULL,

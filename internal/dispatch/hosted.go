@@ -11,12 +11,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/akayami/runner-orchard/internal/fleet"
 )
 
 // GitHub's own machines as a host of the plan. A small workflow in the job's
@@ -53,7 +56,8 @@ const (
 	HostedOff       = "off"
 )
 
-// HostedState says whether a machine may be started now, and why not.
+// HostedState says whether a machine may be started now, and why not. The amounts
+// are the list price of the free minutes used, not money spent.
 type HostedState struct {
 	State         string     `json:"state"`
 	Reason        string     `json:"reason,omitempty"`
@@ -62,7 +66,11 @@ type HostedState struct {
 	MonthLimitUSD float64    `json:"month_limit_usd"`
 	DayLimitUSD   float64    `json:"day_limit_usd"`
 	Read          *time.Time `json:"usage_read,omitempty"`
-	room          int        // machines that may be started now
+	// From the usage report alone: what the month's minutes really cost, and who
+	// used them.
+	BilledUSD    *float64                `json:"billed_usd,omitempty"`
+	Repositories []fleet.RepositoryUsage `json:"repositories,omitempty"`
+	room         int                     // machines that may be started now
 }
 
 var workflowRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.ya?ml$`)
@@ -149,7 +157,7 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	}
 	v := HostedState{State: HostedUnusable, Reason: "no usage report", MonthLimitUSD: c.MonthLimitUSD, DayLimitUSD: c.DayLimitUSD}
 	var read time.Time
-	err := q.QueryRow(ctx, `SELECT read_at, month_usd, day_usd FROM github_usage`).Scan(&read, &v.MonthUSD, &v.DayUSD)
+	err := q.QueryRow(ctx, `SELECT read_at, month_usd, day_usd, billed_usd, repositories FROM github_usage`).Scan(&read, &v.MonthUSD, &v.DayUSD, &v.BilledUSD, &v.Repositories)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return v, nil
 	} else if err != nil {
@@ -157,9 +165,12 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	}
 	v.Read = &read
 	if a, b := read.UTC(), now.UTC(); a.Year() != b.Year() || a.Month() != b.Month() {
-		v.MonthUSD, v.DayUSD = 0, 0
+		v.MonthUSD, v.DayUSD, v.BilledUSD, v.Repositories = 0, 0, nil, nil
 	} else if a.Day() != b.Day() {
 		v.DayUSD = 0
+		for i := range v.Repositories {
+			v.Repositories[i].Day = 0
+		}
 	}
 	// Our own machines of this month. Those that run, or ended just now, are not in
 	// the report yet. The others are a lower bound, in case it is late. An ended
@@ -233,9 +244,10 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	return v, nil
 }
 
-func (s *Store) SaveUsage(ctx context.Context, month, day float64, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO github_usage VALUES (true, $1, $2, $3)
-		ON CONFLICT (one) DO UPDATE SET read_at = excluded.read_at, month_usd = excluded.month_usd, day_usd = excluded.day_usd`, at, month, day)
+func (s *Store) SaveUsage(ctx context.Context, u fleet.Usage, at time.Time) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO github_usage VALUES (true, $1, $2, $3, $4, $5)
+		ON CONFLICT (one) DO UPDATE SET read_at = excluded.read_at, month_usd = excluded.month_usd, day_usd = excluded.day_usd,
+			billed_usd = excluded.billed_usd, repositories = excluded.repositories`, at, u.Month, u.Day, u.Billed, u.Repositories)
 	return err
 }
 
@@ -263,7 +275,13 @@ func (d *Dispatcher) usage(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("usage report: %w", err)
 	}
-	return d.store.SaveUsage(ctx, u.Month, u.Day, now)
+	// Without the list of repositories every minute counts, to be on the safe side.
+	if err := d.repos.Refresh(ctx); err != nil {
+		log.Printf("list of repositories: %v", err)
+	}
+	return d.store.SaveUsage(ctx, u.Counted(func(name string) bool {
+		return d.repos.Public(d.config.Organization + "/" + name)
+	}), now)
 }
 
 // machines moves the dispatches of the github host on.

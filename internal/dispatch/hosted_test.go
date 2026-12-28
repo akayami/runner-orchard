@@ -248,7 +248,7 @@ func (r *rig) spent(month, day float64, age time.Duration) {
 	r.t.Helper()
 	s := r.pods[0].store
 	now, _ := s.Now(context.Background())
-	if err := s.SaveUsage(context.Background(), month, day, now.Add(-age)); err != nil {
+	if err := s.SaveUsage(context.Background(), fleet.Usage{Month: month, Day: day}, now.Add(-age)); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -465,7 +465,11 @@ func TestHostedSwitchedOffBeforeTheStart(t *testing.T) {
 
 func TestHostedUsageReport(t *testing.T) {
 	r := hostedRig(t)
-	r.github.set(func() { r.github.spent = fleet.Usage{Month: 3, Day: 1} })
+	r.github.set(func() {
+		r.github.repos = []fleet.Repository{{Name: "example/app", Visibility: "private"}, {Name: "example/Open", Visibility: "public"}}
+		r.github.spent = fleet.Usage{Month: 5, Day: 3, Billed: 0.5, Repositories: []fleet.RepositoryUsage{
+			{Name: "app", Month: 3, Day: 1}, {Name: "open", Month: 2, Day: 2}}}
+	})
 	for _, p := range r.pods {
 		if err := p.usage(t.Context()); err != nil {
 			t.Fatal(err)
@@ -474,8 +478,26 @@ func TestHostedUsageReport(t *testing.T) {
 	if v := r.hostedState(); v.State != HostedAvailable || v.MonthUSD != 3 || v.DayUSD != 1 || r.github.usageReads != 1 {
 		t.Fatal(v, r.github.usageReads)
 	}
+	if v := r.hostedState(); *v.BilledUSD != 0.5 || len(v.Repositories) != 2 || v.Repositories[0].Public || !v.Repositories[1].Public {
+		t.Fatalf("%+v", v)
+	}
 	view, err := r.pods[0].store.View(t.Context(), r.pods[0].config.Plan)
 	if err != nil || view.PlanHosts[2].Hosted == nil || !view.PlanHosts[2].Ready {
 		t.Fatal(view.PlanHosts, err)
+	}
+}
+
+// Without the list of repositories, public ones count too.
+func TestHostedUsageWithoutRepositories(t *testing.T) {
+	r := hostedRig(t)
+	r.github.set(func() {
+		r.github.reposErr = errors.New("GitHub HTTP 500")
+		r.github.spent = fleet.Usage{Repositories: []fleet.RepositoryUsage{{Name: "app", Month: 3, Day: 1}, {Name: "open", Month: 2}}}
+	})
+	if err := r.pods[0].usage(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if v := r.hostedState(); v.MonthUSD != 5 {
+		t.Fatalf("%+v", v)
 	}
 }

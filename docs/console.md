@@ -20,7 +20,8 @@ dist/orchard serve -config config/local.server.json
 Open http://127.0.0.1:8787. Empty GitHub scope lists are valid; host telemetry can
 work on its own. To see runners, edit scopes to `orgs/your-organization` and/or
 `repos/your-organization/your-private-app`. Add active-job repositories separately
-as `your-organization/your-private-app`. A scope is part of runner identity.
+as `your-organization/your-private-app`, or set `"private_repositories": true` for
+every private repository of the scopes' organizations, also new ones. A scope is part of runner identity.
 
 Set GITHUB_TOKEN in the server's environment or provide token_file in its config.
 Use a credential permitted to read runner inventory and Actions data in the selected
@@ -199,7 +200,8 @@ supervisor. The console never grants routing permissions from telemetry alone.
 With `"dispatch_url"` in the console configuration, the page has a "Dispatch"
 view. Tiers are cards in their order, with their machines inside, and the workers
 (slots) inside those. A tier says when it is used, and the github tier how much of
-the day and month limit is spent. A machine shows its state and why, when it was
+the day and month limit of free minutes is used, by which repository, and whether
+GitHub billed any minutes. A machine shows its state and why, when it was
 last seen and its free workers; a busy worker shows its job, repository, running
 time and link. Below are the queued jobs with what each waits for, and recent jobs
 with host, wait, duration, result and a GitHub link.

@@ -373,6 +373,22 @@ func (s *State) Update(key string, runners []Runner, jobs []Job, err error) {
 	}
 }
 
+// KeepJobs forgets the jobs of repositories that are no longer watched.
+func (s *State) KeepJobs(repos []string) {
+	keep := map[string]bool{}
+	for _, r := range repos {
+		keep["jobs/"+r] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.sources {
+		if strings.HasPrefix(key, "jobs/") && !keep[key] {
+			delete(s.sources, key)
+			delete(s.jobs, key)
+		}
+	}
+}
+
 // UpdateGroups records a background runner-group snapshot for a scope. Any
 // error marks the snapshot not fresh at once; the last names are kept.
 func (s *State) UpdateGroups(scope string, snapshot GroupSnapshot, err error) {

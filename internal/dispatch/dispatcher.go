@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,7 +23,10 @@ type Config struct {
 	AllowedHosts []string `json:"allowed_hosts"`
 	Organization string   `json:"organization"`
 	// Repositories whose queues are read.
-	Repositories        []string    `json:"repositories"`
+	Repositories []string `json:"repositories,omitempty"`
+	// PrivateRepositories adds every private repository of the organization, also
+	// new ones.
+	PrivateRepositories bool        `json:"private_repositories,omitempty"`
 	PollSeconds         int         `json:"poll_seconds"`
 	ClaimTimeoutSeconds int         `json:"claim_timeout_seconds"`
 	App                 *App        `json:"github_app,omitempty"`
@@ -79,8 +83,8 @@ func (c *Config) Validate() error {
 		notes[key] = text
 	}
 	c.LabelNotes = notes
-	if len(c.Repositories) == 0 || len(c.Repositories) > 32 {
-		return fmt.Errorf("1-32 repositories are required")
+	if len(c.Repositories) == 0 && !c.PrivateRepositories || len(c.Repositories) > 32 {
+		return fmt.Errorf("1-32 repositories or private_repositories are required")
 	}
 	for _, r := range c.Repositories {
 		if !fleet.ValidScope("repos/" + r) {
@@ -95,6 +99,13 @@ func (c *Config) Validate() error {
 	}
 	if err := c.Plan.Validate(); err != nil {
 		return err
+	}
+	for _, h := range c.Plan.Hosts {
+		for _, s := range h.Slots {
+			if slices.Contains(s.Repositories, AllPrivate) && !c.PrivateRepositories {
+				return fmt.Errorf("slot %s: %q needs private_repositories", s.Name, AllPrivate)
+			}
+		}
 	}
 	if h := c.Plan.hosted(); (h != nil) != (c.Hosted != nil) {
 		return fmt.Errorf("github_hosted settings and a github host belong together")
@@ -137,6 +148,7 @@ type GitHub interface {
 	RunnerJob(ctx context.Context, repo string, job, runner int64) (fleet.RunningJob, bool, error)
 	StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error
 	ActionsUsage(ctx context.Context, org string, now time.Time) (fleet.Usage, error)
+	Repositories(ctx context.Context, org string) ([]fleet.Repository, error)
 	Remaining() int
 }
 
@@ -152,6 +164,7 @@ type Dispatcher struct {
 	store  *Store
 	github GitHub
 	kube   Launcher // nil without a kubernetes host
+	repos  *fleet.RepositoryList
 	// Stopping ends long polls when the pod shuts down; set it before serving.
 	Stopping <-chan struct{}
 
@@ -166,7 +179,7 @@ type Dispatcher struct {
 
 func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
 	store.hosted, store.notes = config.Hosted, config.LabelNotes
-	return &Dispatcher{config: config, store: store, github: github, kube: kube, groups: map[string]int64{}, pollErrs: map[string]string{}}
+	return &Dispatcher{config: config, store: store, github: github, kube: kube, repos: &fleet.RepositoryList{Org: config.Organization, Read: github.Repositories}, groups: map[string]int64{}, pollErrs: map[string]string{}}
 }
 
 // Run polls and reconciles until ctx ends. Every pod runs it.
@@ -232,7 +245,14 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 	}
 	jobs, ids, busy, complete := []Job{}, []int64{}, []int64{}, []string{}
 	errs, running := map[string]string{}, []fleet.RunningJob{}
-	for _, repo := range d.config.Repositories {
+	repos := d.config.Repositories
+	if d.config.PrivateRepositories {
+		if err := d.repos.Refresh(ctx); err != nil {
+			errs["list of repositories"] = err.Error()
+		}
+		repos = d.repos.With(repos)
+	}
+	for _, repo := range repos {
 		q, err := d.github.Queue(ctx, repo)
 		if err != nil {
 			errs[repo] = err.Error()
@@ -245,7 +265,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 		}
 		for _, j := range q.Jobs {
 			ids = append(ids, j.ID)
-			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels, Fork: j.Fork}
+			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels, Fork: j.Fork, Private: d.config.PrivateRepositories && d.repos.Private(repo)}
 			if plan.serves(job) {
 				jobs = append(jobs, job)
 			}
