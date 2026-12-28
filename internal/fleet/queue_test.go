@@ -585,3 +585,27 @@ func TestQueueRunMissingInTheLists(t *testing.T) {
 		t.Fatalf("jobs of a listed run read %d times", n)
 	}
 }
+
+// A fault of the extra list must not hold up the jobs that are listed.
+func TestQueueNewestRunsUnreadable(t *testing.T) {
+	g := githubForTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Query().Get("status") == "queued":
+			w.Write([]byte(runsBody(11)))
+		case r.URL.Query().Get("status") == "in_progress":
+			w.Write([]byte(runsBody()))
+		case strings.HasSuffix(r.URL.Path, "/runs/11/jobs"):
+			w.Write([]byte(jobsBody(queuedJob(101, "linux"))))
+		default:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	q, err := g.Queue(context.Background(), "octo/app")
+	if err != nil || len(q.Jobs) != 1 || q.Jobs[0].ID != 101 {
+		t.Fatalf("Queue() = %+v, %v", q, err)
+	}
+	// Not complete: a reservation for a job found only there must not be cancelled.
+	if q.Complete || q.Problem == nil {
+		t.Fatalf("complete %v, problem %v", q.Complete, q.Problem)
+	}
+}

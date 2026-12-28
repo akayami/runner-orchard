@@ -268,6 +268,9 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 			errs[repo] = err.Error()
 			continue
 		}
+		if q.Problem != nil {
+			errs[repo] = q.Problem.Error()
+		}
 		busy = append(busy, q.Busy...)
 		running = append(running, q.Running...)
 		if q.Complete {
