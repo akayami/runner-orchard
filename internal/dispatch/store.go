@@ -27,6 +27,7 @@ type Store struct {
 	pool   *pgxpool.Pool
 	notes  map[string]string // texts for labels
 	hosted *Hosted           // nil without a github host
+	watch  *Watch            // nil when the watch is off
 }
 
 // ErrOldRequest marks a poll that a newer one of the same host has replaced.
@@ -467,6 +468,9 @@ func (s *Store) Prune(ctx context.Context) error {
 	_, err := s.pool.Exec(ctx, `DELETE FROM dispatches WHERE ended < now() - interval '90 days' AND (runner_gone OR claimed_at IS NULL)`)
 	if err == nil {
 		_, err = s.pool.Exec(ctx, `DELETE FROM jobs WHERE last_seen < now() - interval '7 days'`)
+	}
+	if err == nil { // the watch looks back 3 days
+		_, err = s.pool.Exec(ctx, `DELETE FROM watched_runs WHERE at < now() - interval '14 days'; DELETE FROM github_jobs WHERE started < now() - interval '14 days'`)
 	}
 	return err
 }

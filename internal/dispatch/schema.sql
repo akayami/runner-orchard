@@ -74,6 +74,39 @@ ALTER TABLE dispatches
   ADD COLUMN IF NOT EXISTS conclusion text,
   ADD COLUMN IF NOT EXISTS result_check timestamptz NOT NULL DEFAULT '-infinity',
   ADD COLUMN IF NOT EXISTS result_tries int NOT NULL DEFAULT 0;
+ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS github_run bigint; -- the run on GitHub's machine
+-- The watch for jobs on GitHub's machines (watch.go). Runs read after they ended:
+CREATE TABLE IF NOT EXISTS watched_runs (
+  run_id bigint PRIMARY KEY,
+  attempt int NOT NULL,
+  at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS github_jobs (
+  job_id bigint PRIMARY KEY,
+  repository text NOT NULL,
+  started timestamptz NOT NULL,
+  minutes float8 NOT NULL,
+  ours boolean NOT NULL -- started by the dispatcher
+);
+CREATE TABLE IF NOT EXISTS strays (
+  repository text NOT NULL,
+  workflow text NOT NULL,
+  event text NOT NULL,
+  job text NOT NULL,
+  machine text NOT NULL,
+  url text NOT NULL,
+  first timestamptz NOT NULL,
+  last_url text NOT NULL,
+  last timestamptz NOT NULL,
+  runs int NOT NULL,
+  jobs text[] NOT NULL, -- names of all such jobs
+  PRIMARY KEY (repository, workflow, event)
+);
+CREATE TABLE IF NOT EXISTS watch_state (
+  one boolean PRIMARY KEY CHECK (one),
+  ok timestamptz, -- the last pass without a problem
+  problem text NOT NULL
+);
 CREATE INDEX IF NOT EXISTS dispatches_runner ON dispatches (runner_id) WHERE runner_id > 0;
 CREATE INDEX IF NOT EXISTS dispatches_result ON dispatches (result_check) WHERE run_job_id IS NOT NULL AND conclusion IS NULL;
 -- One runner on its way per job; a running one may have taken another job.

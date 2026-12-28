@@ -84,8 +84,14 @@ type fakeGitHub struct {
 	usageReads int
 	repos      []fleet.Repository
 	reposErr   error
-	had        map[int64]fleet.RunningJob // by runner, for RunnerJob
-	lookups    int
+	// the watch
+	runs          map[string][]fleet.Run // newest first
+	runJobs       map[int64][]fleet.RunJob
+	runsErr       error
+	jobReads      int
+	workflowState string
+	had           map[int64]fleet.RunningJob // by runner, for RunnerJob
+	lookups       int
 }
 
 func newFake() *fakeGitHub {
@@ -843,4 +849,26 @@ func TestPrivateRepositories(t *testing.T) {
 	if view, err = r.pods[0].store.View(t.Context(), plan); err != nil || view.QueueErrors["list of repositories"] != "down" {
 		t.Fatal(view.QueueErrors, err)
 	}
+}
+
+func (g *fakeGitHub) Runs(_ context.Context, repo string, page int) ([]fleet.Run, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.runsErr != nil {
+		return nil, g.runsErr
+	}
+	all := g.runs[repo]
+	from := min((page-1)*20, len(all))
+	return slices.Clone(all[from:min(from+20, len(all))]), nil
+}
+func (g *fakeGitHub) RunJobs(_ context.Context, _ string, run int64) ([]fleet.RunJob, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.jobReads++
+	return slices.Clone(g.runJobs[run]), nil
+}
+func (g *fakeGitHub) WorkflowState(context.Context, string, string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.workflowState, nil
 }

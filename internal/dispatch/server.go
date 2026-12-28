@@ -236,6 +236,9 @@ func (d *Dispatcher) status(w http.ResponseWriter, r *http.Request) {
 	}{view, hosts, active, recent, d.queued, d.lastPoll, d.pollErrs, left})
 }
 
+// label escapes the value of a label in the metrics.
+var label = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
 func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {
 	hosts, err := d.store.Hosts(r.Context())
 	counts, err2 := d.store.Counts(r.Context())
@@ -243,7 +246,30 @@ func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {
 		unavailable(w, "metrics", err)
 		return
 	}
+	watch, err := d.store.watchState(r.Context())
+	if err != nil {
+		unavailable(w, "metrics", err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	if watch != nil {
+		ok := int64(0)
+		if watch.OK != nil {
+			ok = watch.OK.Unix()
+		}
+		fmt.Fprintf(w, "orchard_watch_last_ok_seconds %d\n", ok)
+		// One series for each repository and workflow; list is newest first.
+		first := map[string]Stray{}
+		for _, s := range watch.Strays {
+			if old, there := first[s.Repository+" "+s.Workflow]; !there || s.First.Before(old.First) {
+				first[s.Repository+" "+s.Workflow] = s
+			}
+		}
+		for _, s := range first {
+			fmt.Fprintf(w, "orchard_stray_workflow_first_seconds{repository=\"%s\",workflow=\"%s\",ci_job=\"%s\",url=\"%s\"} %d\n",
+				label.Replace(s.Repository), label.Replace(s.Workflow), label.Replace(s.Job), label.Replace(s.URL), s.First.Unix())
+		}
+	}
 	for _, h := range hosts {
 		live := 0
 		if h.Ready && time.Since(h.Seen) <= HostFresh {

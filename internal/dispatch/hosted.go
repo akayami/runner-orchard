@@ -281,9 +281,9 @@ func (d *Dispatcher) usage(ctx context.Context) error {
 	if err := d.repos.Refresh(ctx); err != nil {
 		log.Printf("list of repositories: %v", err)
 	}
-	return d.store.SaveUsage(ctx, u.Counted(func(name string) bool {
+	return errors.Join(d.checkUsage(ctx, u, now), d.store.SaveUsage(ctx, u.Counted(func(name string) bool {
 		return d.repos.Public(d.config.Organization + "/" + name)
-	}), now)
+	}), now))
 }
 
 // machines moves the dispatches of the github host on.

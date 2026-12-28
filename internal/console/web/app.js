@@ -34,7 +34,7 @@ async function refreshEnrollment(){
 refreshEnrollment();setInterval(refreshEnrollment,10000);
 
 // The Dispatch view: tiers, queue and recent jobs of the on-demand dispatcher.
-const STALE_QUEUE=180;
+const STALE_QUEUE=180,STALE_WATCH=1800;
 const span=n=>{if(!Number.isFinite(n))return '—';n=Math.max(0,Math.round(n));return n<60?n+'s':n<3600?Math.floor(n/60)+'m '+n%60+'s':Math.floor(n/3600)+'h '+Math.floor(n%3600/60)+'m';};
 const between=(from,to)=>(new Date(to)-new Date(from))/1000;
 const cell=(text,label)=>{const td=el('td',text);if(label)td.dataset.label=label;return td;};
@@ -85,11 +85,16 @@ function machineCard(h,d){const card=el('article',undefined,'machine'),head=el('
 function tierCard(tier,i,hosts,d){const box=el('section',undefined,'tier'),head=el('div',undefined,'card-head'),title=el('h3',(i+1)+'. '+tier.name);box.id=cardId('tier',tier.name);title.id=box.id+':name';box.setAttribute('aria-labelledby',title.id);head.append(title,el('small',whenUsed(tier,i===0)));box.append(head);
  const machines=el('div',undefined,'machines');for(const name of tier.hosts){const h=hosts.get(name);if(!h)continue;if(h.hosted&&h.hosted.month_limit_usd){const money=el('div',undefined,'budgets');if(h.hosted.usage_read)money.append(meter('Free minutes used today:',h.hosted.day_usd,h.hosted.day_limit_usd),meter('Free minutes used this month:',h.hosted.month_usd,h.hosted.month_limit_usd,billed(h.hosted)));else money.append(el('span','Free minutes used: not known yet, limits '+usd(h.hosted.day_limit_usd)+' a day and '+usd(h.hosted.month_limit_usd)+' a month'));head.append(money);if((h.hosted.repositories||[]).length)box.append(whoUsed(h));}machines.append(machineCard(h,d));}
  box.append(machines);return box;}
+const when=t=>{const x=new Date(t);return isNaN(x)?'—':x.toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});};
+function renderStrays(w){const list=w&&w.strays||[],body=$('strays');$('strays-section').hidden=!list.length;body.replaceChildren();
+ for(const s of list){const key=cardId('stray',s.repository,s.workflow,s.event||''),tr=el('tr'),name=el('td',s.workflow),job=cell(undefined,'Job'),last=cell(undefined,'Last run'),first=jobLink(s.job,s.url),link=jobLink(when(s.last),s.last_url);first.id=key+':first';link.id=key+':last';
+  name.append(el('small',s.repository+(s.event?' · '+s.event.replaceAll('_',' '):'')));job.append(first);last.append(link,el('small',count(s.runs,'run')));tr.append(name,job,cell(s.machine||'—','Asked for'),cell(when(s.first),'First seen'),last);body.append(tr);}}
 function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
  // The cards are built anew every time: keep what is folded out and the focus.
  const open=[...document.querySelectorAll('#tiers details[open]')].map(n=>n.id),focus=$('dispatch-view').contains(document.activeElement)?document.activeElement.id:'';
  $('tiers').replaceChildren(...d.tiers.map((tier,i)=>tierCard(tier,i,hosts,d)));
  for(const id of open)if($(id))$(id).open=true;
+ renderStrays(d.watch);
  const notes=labelNotes(d),names=[...new Set(d.plan_hosts.flatMap(h=>h.slots.flatMap(s=>s.labels||[])))].sort((a,b)=>!notes.get(a)-!notes.get(b)||a.localeCompare(b));
  $('legend').hidden=!names.length;$('legend-list').replaceChildren(labelList(names,notes));
  const alert=$('queue-alert');if(focus==='queue-alert'&&!d.queued_total)$('queue-title').focus();alert.hidden=!d.queued_total;alert.textContent=count(d.queued_total,'job')+' waiting ↓';$('queue-section').classList.toggle('has-queue',d.queued_total>0);
@@ -100,8 +105,8 @@ function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
  const past=pastJobCell(e,d.now),link=past.querySelector('a');if(link)link.id='history:'+e.id;tr.append(past,cell(e.host+' / '+e.slot,'Ran on'),cell(span(e.wait_seconds),'Waited'),cell(span(e.duration_seconds),'Duration'),result);history.append(tr);}
  if(!d.history.length)noRows(history,'No finished jobs yet.',5);
  // A focused item that is gone hands the focus to its worker or its section.
- if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary')||$('tiers-title'):$(focus.startsWith('history:')?'history-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
-function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);}
+ if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary')||$('tiers-title'):$(focus.startsWith('history:')?'history-title':focus.startsWith('stray:')?'tiers-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
+function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);if(d.watch&&(d.watch.error||!d.watch.ok||between(d.watch.ok,d.now)>STALE_WATCH))list.push('Jobs on GitHub\'s machines: last complete look '+(d.watch.ok?span(between(d.watch.ok,d.now))+' ago':'never')+(d.watch.error?'. '+d.watch.error:''));}
  // Only a changed message is announced again.
  if([...$('dispatch-errors').children].map(n=>n.textContent).join('\n')!==list.join('\n'))$('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}
 let dispatchData=null;

@@ -96,6 +96,13 @@ func (l *RepositoryList) With(repos []string) []string {
 	return out
 }
 
+// Known says whether the list was ever read.
+func (l *RepositoryList) Known() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.kinds != nil
+}
+
 // Private says whether a repository is known to be private.
 func (l *RepositoryList) Private(repo string) bool { return l.kind(repo) == "private" }
 
