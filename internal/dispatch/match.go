@@ -168,7 +168,7 @@ func (s Slot) Serves(j Job) bool {
 	}
 	repo := strings.ToLower(j.Repository)
 	for _, r := range s.Repositories {
-		if strings.ToLower(r) == repo || r == AllPrivate && j.Private {
+		if strings.ToLower(r) == repo || r == AllPrivate && j.Private && !j.Fork {
 			return true
 		}
 	}

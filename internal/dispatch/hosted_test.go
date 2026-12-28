@@ -475,12 +475,13 @@ func TestHostedUsageReport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if v := r.hostedState(); v.State != HostedAvailable || v.MonthUSD != 3 || v.DayUSD != 1 || r.github.usageReads != 1 {
+	if v := r.hostedState(); v.State != HostedUsedUp || !strings.Contains(v.Reason, "bills") || v.MonthUSD != 3 || v.DayUSD != 1 || r.github.usageReads != 1 {
 		t.Fatal(v, r.github.usageReads)
 	}
 	if v := r.hostedState(); *v.BilledUSD != 0.5 || len(v.Repositories) != 2 || v.Repositories[0].Public || !v.Repositories[1].Public {
 		t.Fatalf("%+v", v)
 	}
+	r.spent(3, 1, 0)
 	view, err := r.pods[0].store.View(t.Context(), r.pods[0].config.Plan)
 	if err != nil || view.PlanHosts[2].Hosted == nil || !view.PlanHosts[2].Ready {
 		t.Fatal(view.PlanHosts, err)

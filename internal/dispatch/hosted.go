@@ -232,6 +232,8 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	switch {
 	case failed >= hostedFailures && now.Sub(last) < hostedPause:
 		v.Reason = "the last starts failed"
+	case v.BilledUSD != nil && *v.BilledUSD >= 0.005: // whatever the limits say
+		v.State, v.Reason = HostedUsedUp, "GitHub bills minutes this month"
 	case v.room < 1 && c.MonthLimitUSD-v.MonthUSD < c.DayLimitUSD-v.DayUSD:
 		v.State, v.Reason = HostedUsedUp, "month limit reached"
 	case v.room < 1:

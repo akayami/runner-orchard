@@ -25,7 +25,9 @@ With `private_repositories` in the configuration, the dispatcher reads the queue
 of every private repository of the organization that is not archived, besides the
 listed `repositories`. It reads the list every 5 minutes, so a new repository needs
 no change. In a slot, `"repositories": ["private"]` allows all of them (not on the
-github host, where every repository needs its own key). A repository that becomes
+github host, where every repository needs its own key); jobs with code from a fork
+need the repository's name in the slot. The runner groups must not allow public
+repositories: a runner takes any matching job its group allows. A repository that becomes
 public is no longer served. When GitHub does not return the list, the last one
 stays in use and the status shows the error.
 
@@ -113,7 +115,8 @@ the wrong disk budget.
 The limits compare with the list price of the free minutes used this month and
 today, not with money spent. Public repositories are left out: their minutes are
 free and do not come out of the organization's free minutes. While the list of
-repositories is unknown, every minute counts. The status shows the use of each
+repositories is unknown, every minute counts. As soon as GitHub bills any minute of
+the month, the host is used up whatever the limits say. The status shows the use of each
 repository, and what GitHub really billed for minutes (storage is not included).
 
 ## Agent protocol

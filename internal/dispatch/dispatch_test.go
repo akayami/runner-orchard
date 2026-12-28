@@ -812,6 +812,14 @@ func TestPrivateRepositories(t *testing.T) {
 	if bad.Validate() == nil {
 		t.Fatal("private slots accepted without private_repositories")
 	}
+	slot := plan.Hosts[0].Slots[0]
+	job := Job{Repository: "example/new", Labels: []string{"build"}, Private: true}
+	if !slot.Serves(job) {
+		t.Fatal("private repository not served")
+	}
+	if job.Fork = true; slot.Serves(job) {
+		t.Fatal("fork served")
+	}
 	r.online(free("one"), free("two"))
 	r.queue(1)
 	r.github.set(func() { r.github.repos = []fleet.Repository{{Name: "example/open", Visibility: "public"}} })

@@ -45,7 +45,8 @@ type Slot struct {
 }
 
 // AllPrivate in a slot's repositories stands for every private repository of the
-// organization (needs private_repositories in the configuration).
+// organization, but not for code from forks (needs private_repositories in the
+// configuration).
 const AllPrivate = "private"
 
 // Job is one queued job seen by a poll. FirstSeen comes from the store.

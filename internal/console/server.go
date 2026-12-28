@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +54,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.Scopes) > 32 || len(c.Repositories) > 32 {
 		return fmt.Errorf("scope limit exceeded")
+	}
+	if c.PrivateRepositories && !slices.ContainsFunc(c.Scopes, func(s string) bool { return strings.HasPrefix(s, "orgs/") }) {
+		return fmt.Errorf("private_repositories needs an orgs/ scope")
 	}
 	for _, s := range c.Scopes {
 		if !fleet.ValidScope(s) {
