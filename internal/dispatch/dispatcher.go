@@ -32,6 +32,7 @@ type Config struct {
 	App                 *App        `json:"github_app,omitempty"`
 	Kubernetes          *KubeConfig `json:"kubernetes,omitempty"`
 	Hosted              *Hosted     `json:"github_hosted,omitempty"`
+	Watch               *Watch      `json:"github_machines_watch,omitempty"`
 	// LabelNotes says in a few words what a label means, for the Dispatch view.
 	LabelNotes map[string]string `json:"label_notes,omitempty"`
 	Plan       Plan              `json:"plan"`
@@ -100,6 +101,9 @@ func (c *Config) Validate() error {
 	if err := c.Plan.Validate(); err != nil {
 		return err
 	}
+	if c.Watch != nil && c.Watch.Since.IsZero() {
+		return fmt.Errorf("github_machines_watch needs since")
+	}
 	for _, h := range c.Plan.Hosts {
 		for _, s := range h.Slots {
 			if slices.Contains(s.Repositories, AllPrivate) && !c.PrivateRepositories {
@@ -149,6 +153,10 @@ type GitHub interface {
 	StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error
 	ActionsUsage(ctx context.Context, org string, now time.Time) (fleet.Usage, error)
 	Repositories(ctx context.Context, org string) ([]fleet.Repository, error)
+	Runs(ctx context.Context, repo, status string, page int) ([]fleet.Run, error)
+	OneRun(ctx context.Context, repo string, id int64) (fleet.Run, bool, error)
+	RunJobs(ctx context.Context, repo string, run int64) ([]fleet.RunJob, error)
+	WorkflowState(ctx context.Context, repo, file string) (string, error)
 	Remaining() int
 }
 
@@ -178,7 +186,7 @@ type Dispatcher struct {
 }
 
 func New(config Config, store *Store, github GitHub, kube Launcher) *Dispatcher {
-	store.hosted, store.notes = config.Hosted, config.LabelNotes
+	store.hosted, store.notes, store.watch = config.Hosted, config.LabelNotes, config.Watch
 	return &Dispatcher{config: config, store: store, github: github, kube: kube, repos: &fleet.RepositoryList{Org: config.Organization, Read: github.Repositories}, groups: map[string]int64{}, pollErrs: map[string]string{}}
 }
 
@@ -187,6 +195,7 @@ func (d *Dispatcher) Run(ctx context.Context) {
 	go d.every(ctx, 5*time.Second, d.Reconcile)
 	go d.every(ctx, time.Hour, d.store.Prune)
 	go d.every(ctx, time.Minute, d.usage)
+	go d.every(ctx, 30*time.Second, d.watch)
 	interval := time.Duration(d.config.PollSeconds) * time.Second
 	for {
 		wait, err := d.store.PollTurn(ctx, d.config.Plan.Name, interval/2)

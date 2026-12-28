@@ -29,6 +29,8 @@ type View struct {
 	QueueObserved *time.Time        `json:"queue_observed,omitempty"`
 	QueueErrors   map[string]string `json:"queue_errors,omitempty"`
 	History       []Entry           `json:"history"` // ended dispatches, newest first
+	// Watch is nil when nobody looks for jobs on GitHub's own machines.
+	Watch *WatchState `json:"watch,omitempty"`
 }
 
 type ViewHost struct {
@@ -185,6 +187,9 @@ func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map
 func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
 	v = View{Revision: plan.Revision, Tiers: plan.Tiers, PlanHosts: []ViewHost{}, QueuedJobs: []ViewQueued{}, History: []Entry{}, LabelNotes: map[string]string{}}
 	if v.Now, err = s.Now(ctx); err != nil {
+		return v, err
+	}
+	if v.Watch, err = s.watchState(ctx); err != nil {
 		return v, err
 	}
 	var queued []ViewQueued

@@ -170,6 +170,9 @@ type RepositoryUsage struct {
 	Month   float64 `json:"month_usd"`
 	Day     float64 `json:"day_usd"`
 	Public  bool    `json:"public,omitempty"` // uses no free minutes
+	// Minutes of the last two days (UTC), for the watch.
+	TodayMinutes     float64 `json:"-"`
+	YesterdayMinutes float64 `json:"-"`
 }
 
 // Counted leaves out the public repositories: their minutes are free and do not
@@ -238,6 +241,9 @@ func (g *GitHub) ActionsUsage(ctx context.Context, org string, now time.Time) (U
 		if date.UTC().Year() == now.Year() && date.UTC().YearDay() == now.YearDay() {
 			usage.Day += item.GrossAmount
 			r.Day += item.GrossAmount
+			r.TodayMinutes += item.Quantity
+		} else if now.Truncate(24*time.Hour).Sub(date.UTC().Truncate(24*time.Hour)) == 24*time.Hour {
+			r.YesterdayMinutes += item.Quantity
 		}
 	}
 	for _, r := range repos {
