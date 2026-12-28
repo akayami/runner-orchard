@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"net/http"
+	"net/url"
 	"path"
 	"regexp"
 	"strings"
@@ -23,9 +25,13 @@ type Run struct {
 	Created    time.Time `json:"run_started_at"` // of this attempt
 }
 
-// Workflow is the file name of the run's workflow.
+// Workflow is the file name of the run's workflow. For GitHub's own ones, such as
+// Dependabot's, it is the whole path: "dynamic/...".
 func (r Run) Workflow() string {
 	file, _, _ := strings.Cut(r.Path, "@")
+	if strings.HasPrefix(file, "dynamic/") {
+		return file
+	}
 	return path.Base(file)
 }
 
@@ -38,6 +44,7 @@ type RunJob struct {
 	RunnerID  int64     `json:"runner_id"`
 	URL       string    `json:"html_url"`
 	Status    string    `json:"status"`
+	Attempt   int       `json:"run_attempt"`
 	Created   time.Time `json:"created_at"`
 	Started   time.Time `json:"started_at"`
 	Completed time.Time `json:"completed_at"`
@@ -68,15 +75,26 @@ func (j RunJob) Minutes() float64 {
 	return math.Max(1, math.Ceil(j.Completed.Sub(j.Started).Minutes()))
 }
 
-// Runs returns the repository's newest runs, newest first, 20 on each page.
-func (g *GitHub) Runs(ctx context.Context, repo string, page int) ([]Run, error) {
+// Runs returns the repository's newest runs, newest first, 20 on each page. An
+// empty status means all.
+func (g *GitHub) Runs(ctx context.Context, repo, status string, page int) ([]Run, error) {
 	if !ValidScope("repos/" + repo) {
 		return nil, fmt.Errorf("invalid repository")
 	}
 	var out struct {
 		Runs *[]Run `json:"workflow_runs"`
 	}
-	if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs?exclude_pull_requests=true&per_page=20&page=%d", repo, page), &out); err != nil {
+	path := fmt.Sprintf("/repos/%s/actions/runs?exclude_pull_requests=true&status=%s&per_page=20&page=%d", repo, status, page)
+	if status == "" {
+		path = strings.Replace(path, "&status=", "", 1)
+	}
+	var err error
+	if page == 1 {
+		err = g.cached(ctx, &g.lists, path, &out)
+	} else {
+		_, err = g.call(ctx, "GET", path, nil, &out)
+	}
+	if err != nil {
 		return nil, err
 	}
 	if out.Runs == nil {
@@ -85,7 +103,19 @@ func (g *GitHub) Runs(ctx context.Context, repo string, page int) ([]Run, error)
 	return *out.Runs, nil
 }
 
-// RunJobs returns the jobs of a run's latest attempt.
+// OneRun returns a run; found is false when GitHub no longer has it.
+func (g *GitHub) OneRun(ctx context.Context, repo string, id int64) (run Run, found bool, err error) {
+	if !ValidScope("repos/" + repo) {
+		return run, false, fmt.Errorf("invalid repository")
+	}
+	code, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d?exclude_pull_requests=true", repo, id), nil, &run)
+	if code == http.StatusNotFound {
+		return run, false, nil
+	}
+	return run, err == nil, err
+}
+
+// RunJobs returns the jobs of all attempts of a run.
 func (g *GitHub) RunJobs(ctx context.Context, repo string, run int64) ([]RunJob, error) {
 	if !ValidScope("repos/" + repo) {
 		return nil, fmt.Errorf("invalid repository")
@@ -95,7 +125,7 @@ func (g *GitHub) RunJobs(ctx context.Context, repo string, run int64) ([]RunJob,
 		var out struct {
 			Jobs *[]RunJob `json:"jobs"`
 		}
-		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d", repo, run, page), &out); err != nil {
+		if _, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", repo, run, page), nil, &out); err != nil {
 			return nil, err
 		}
 		if out.Jobs == nil {
@@ -111,12 +141,15 @@ func (g *GitHub) RunJobs(ctx context.Context, repo string, run int64) ([]RunJob,
 
 // WorkflowState returns "active", "deleted", "disabled_manually" and so on.
 func (g *GitHub) WorkflowState(ctx context.Context, repo, file string) (string, error) {
-	if !ValidScope("repos/"+repo) || !workflowName.MatchString(file) {
+	if !ValidScope("repos/"+repo) || strings.ContainsAny(file, "/?#%") {
 		return "", fmt.Errorf("invalid workflow")
 	}
 	var out struct {
 		State string `json:"state"`
 	}
-	err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/workflows/%s", repo, file), &out)
+	code, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/workflows/%s", repo, url.PathEscape(file)), nil, &out)
+	if code == http.StatusNotFound {
+		return "deleted", nil
+	}
 	return out.State, err
 }

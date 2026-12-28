@@ -98,8 +98,6 @@ func (g *GitHub) ProvisionPlatform(ctx context.Context, org, group, name, os, ar
 	if checksum, err := hex.DecodeString(pkg.SHA256); pkg.URL == "" || err != nil || len(checksum) != 32 {
 		return "", empty, fmt.Errorf("verified %s/%s runner package unavailable", os, arch)
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	req, err := http.NewRequestWithContext(ctx, "POST", g.Base+"/orgs/"+org+"/actions/runners/registration-token", nil)
 	if err != nil {
 		return "", empty, err

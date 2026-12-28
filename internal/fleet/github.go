@@ -15,17 +15,26 @@ import (
 )
 
 type GitHub struct {
-	mu         sync.Mutex
 	Base       string
 	Token      func() string
 	Client     *http.Client
-	etags      map[string]string
-	cache      map[string][]byte
-	cacheBytes int
-	limits     sync.Mutex // guards the two below; mu is held during a request
+	answers    answers    // of the queue and everything else
+	lists      answers    // of Runs: large, and they must not push out the others
+	limits     sync.Mutex // guards the two below
 	RetryAfter time.Time
 	remaining  int // requests left in this window, from the last answer
 }
+
+// answers keeps answers with their ETag: GitHub does not count a request whose
+// answer has not changed.
+type answers struct {
+	mu    sync.Mutex // held during a request
+	etags map[string]string
+	data  map[string][]byte
+	bytes int
+}
+
+const answersBytes = 8 * 1024 * 1024
 
 // Remaining is the request budget GitHub last reported; -1 before any answer.
 func (g *GitHub) Remaining() int {
@@ -72,11 +81,15 @@ func (g *GitHub) noteLimits(resp *http.Response) {
 }
 
 func NewGitHub(token func() string) *GitHub {
-	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, etags: map[string]string{}, cache: map[string][]byte{}, remaining: -1}
+	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, remaining: -1}
 }
 func (g *GitHub) get(ctx context.Context, path string, out any) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	return g.cached(ctx, &g.answers, path, out)
+}
+
+func (g *GitHub) cached(ctx context.Context, c *answers, path string, out any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err := g.blocked(); err != nil {
 		return err
 	}
@@ -89,7 +102,7 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", version.UserAgent())
-	if etag := g.etags[path]; etag != "" {
+	if etag := c.etags[path]; etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
 	resp, err := g.Client.Do(req)
@@ -99,7 +112,7 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	defer resp.Body.Close()
 	g.noteLimits(resp)
 	if resp.StatusCode == 304 {
-		if data, ok := g.cache[path]; ok {
+		if data, ok := c.data[path]; ok {
 			return json.Unmarshal(data, out)
 		}
 		return fmt.Errorf("GitHub cache unavailable")
@@ -114,14 +127,12 @@ func (g *GitHub) get(ctx context.Context, path string, out any) error {
 	if err = json.Unmarshal(data, out); err != nil {
 		return fmt.Errorf("invalid GitHub response")
 	}
-	if len(g.cache) >= 512 || g.cacheBytes+len(data)-len(g.cache[path]) > 8*1024*1024 {
-		g.cache = map[string][]byte{}
-		g.etags = map[string]string{}
-		g.cacheBytes = 0
+	if c.data == nil || len(c.data) >= 512 || c.bytes+len(data)-len(c.data[path]) > answersBytes {
+		c.data, c.etags, c.bytes = map[string][]byte{}, map[string]string{}, 0
 	}
-	g.cacheBytes += len(data) - len(g.cache[path])
-	g.cache[path] = data
-	g.etags[path] = resp.Header.Get("ETag")
+	c.bytes += len(data) - len(c.data[path])
+	c.data[path] = data
+	c.etags[path] = resp.Header.Get("ETag")
 	return nil
 }
 

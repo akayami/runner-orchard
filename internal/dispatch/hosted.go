@@ -262,7 +262,7 @@ func (s *Store) ClaimHosted(ctx context.Context, id int64) (*Dispatch, error) {
 // usage reads the organization's usage report, one pod at a time. When it fails,
 // the stored one grows old and the host cannot be used.
 func (d *Dispatcher) usage(ctx context.Context) error {
-	if d.config.Hosted == nil || d.config.Hosted.Disabled {
+	if (d.config.Hosted == nil || d.config.Hosted.Disabled) && d.config.Watch == nil {
 		return nil
 	}
 	wait, err := d.store.PollTurn(ctx, "usage:github", usageEvery)
@@ -273,6 +273,18 @@ func (d *Dispatcher) usage(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	err = d.readUsage(ctx, now)
+	if d.config.Watch != nil {
+		problem := ""
+		if err != nil {
+			problem = err.Error()
+		}
+		err = errors.Join(err, d.store.watched(ctx, problem, true, now))
+	}
+	return err
+}
+
+func (d *Dispatcher) readUsage(ctx context.Context, now time.Time) error {
 	u, err := d.github.ActionsUsage(ctx, d.config.Organization, now)
 	if err != nil {
 		return fmt.Errorf("usage report: %w", err)
@@ -281,9 +293,10 @@ func (d *Dispatcher) usage(ctx context.Context) error {
 	if err := d.repos.Refresh(ctx); err != nil {
 		log.Printf("list of repositories: %v", err)
 	}
-	return errors.Join(d.checkUsage(ctx, u, now), d.store.SaveUsage(ctx, u.Counted(func(name string) bool {
+	err = d.store.SaveUsage(ctx, u.Counted(func(name string) bool {
 		return d.repos.Public(d.config.Organization + "/" + name)
-	}), now))
+	}), now)
+	return errors.Join(err, d.checkUsage(ctx, u, now))
 }
 
 // machines moves the dispatches of the github host on.

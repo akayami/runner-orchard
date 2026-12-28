@@ -123,7 +123,7 @@ repository, and what GitHub really billed for minutes (storage is not included).
 
 With `"github_machines_watch": {"since": "2030-01-01T00:00:00Z"}` the dispatcher
 looks every minute at the newest runs of every private repository, also runs that
-took only seconds. A job on one of GitHub's own machines is reported, unless the
+took only seconds, and follows each run until it is over. A job on one of GitHub's own machines is reported, unless the
 dispatcher started it: the run must be the first attempt of the `github_hosted`
 workflow, and its title (`run-name`) must contain the runner name of a dispatch of
 that repository that no other run has used. Nothing is cancelled. Public
@@ -131,7 +131,8 @@ repositories and runs before `since` are left out.
 
 A report names repository, workflow, job, labels, link and time. It stays until a
 later run of the same workflow and event has no such job (a skipped job proves
-nothing), or the workflow is deleted or disabled. So a corrected workflow that
+nothing), or the workflow is deleted or disabled. Dependabot's own runs are left
+out: they use no minutes. So a corrected workflow that
 runs only for releases stays in the list until its next run.
 
 Second check: the usage report's minutes of today and yesterday (UTC) are compared
@@ -140,7 +141,8 @@ workflow `(usage report)`.
 
 It appears in the status (`watch`), in the Dispatch view, and in the metrics:
 `orchard_stray_workflow_first_seconds{repository,workflow,ci_job,url}` and
-`orchard_watch_last_ok_seconds`, the time of the last pass without a problem. Alert
+`orchard_watch_last_ok_seconds`, the time when both checks last ran without a
+problem. Alert
 on both: when GitHub does not answer, the watch is blind.
 
 ## Agent protocol

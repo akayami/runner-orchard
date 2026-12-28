@@ -88,7 +88,10 @@ type fakeGitHub struct {
 	runs          map[string][]fleet.Run // newest first
 	runJobs       map[int64][]fleet.RunJob
 	runsErr       error
+	usageErr      error
 	jobReads      int
+	listReads     int
+	badRun        int64
 	workflowState string
 	had           map[int64]fleet.RunningJob // by runner, for RunnerJob
 	lookups       int
@@ -184,6 +187,9 @@ func (g *fakeGitHub) Repositories(context.Context, string) ([]fleet.Repository, 
 func (g *fakeGitHub) ActionsUsage(context.Context, string, time.Time) (fleet.Usage, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.usageErr != nil {
+		return fleet.Usage{}, g.usageErr
+	}
 	g.usageReads++
 	return g.spent, nil
 }
@@ -851,20 +857,39 @@ func TestPrivateRepositories(t *testing.T) {
 	}
 }
 
-func (g *fakeGitHub) Runs(_ context.Context, repo string, page int) ([]fleet.Run, error) {
+func (g *fakeGitHub) Runs(_ context.Context, repo, status string, page int) ([]fleet.Run, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.runsErr != nil {
 		return nil, g.runsErr
 	}
-	all := g.runs[repo]
+	var all []fleet.Run
+	for _, r := range g.runs[repo] {
+		if status == "" || r.Status == status {
+			all = append(all, r)
+		}
+	}
+	g.listReads++
 	from := min((page-1)*20, len(all))
 	return slices.Clone(all[from:min(from+20, len(all))]), nil
+}
+func (g *fakeGitHub) OneRun(_ context.Context, repo string, id int64) (fleet.Run, bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, r := range g.runs[repo] {
+		if r.ID == id {
+			return r, true, nil
+		}
+	}
+	return fleet.Run{}, false, nil
 }
 func (g *fakeGitHub) RunJobs(_ context.Context, _ string, run int64) ([]fleet.RunJob, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.jobReads++
+	if g.badRun == run {
+		return nil, errors.New("GitHub HTTP 502")
+	}
 	return slices.Clone(g.runJobs[run]), nil
 }
 func (g *fakeGitHub) WorkflowState(context.Context, string, string) (string, error) {

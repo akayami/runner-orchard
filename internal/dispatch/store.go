@@ -470,7 +470,7 @@ func (s *Store) Prune(ctx context.Context) error {
 		_, err = s.pool.Exec(ctx, `DELETE FROM jobs WHERE last_seen < now() - interval '7 days'`)
 	}
 	if err == nil { // the watch looks back 3 days
-		_, err = s.pool.Exec(ctx, `DELETE FROM watched_runs WHERE at < now() - interval '14 days'; DELETE FROM github_jobs WHERE started < now() - interval '14 days'`)
+		_, err = s.pool.Exec(ctx, `DELETE FROM watched_runs WHERE done AND at < now() - interval '14 days'; DELETE FROM github_jobs WHERE started < now() - interval '14 days'`)
 	}
 	return err
 }

@@ -153,7 +153,8 @@ type GitHub interface {
 	StartWorkflow(ctx context.Context, repo, workflow, ref string, inputs map[string]string) error
 	ActionsUsage(ctx context.Context, org string, now time.Time) (fleet.Usage, error)
 	Repositories(ctx context.Context, org string) ([]fleet.Repository, error)
-	Runs(ctx context.Context, repo string, page int) ([]fleet.Run, error)
+	Runs(ctx context.Context, repo, status string, page int) ([]fleet.Run, error)
+	OneRun(ctx context.Context, repo string, id int64) (fleet.Run, bool, error)
 	RunJobs(ctx context.Context, repo string, run int64) ([]fleet.RunJob, error)
 	WorkflowState(ctx context.Context, repo, file string) (string, error)
 	Remaining() int

@@ -42,6 +42,7 @@ func (w *watchRig) run(repo, file, event string, ago time.Duration, jobs ...flee
 	r := fleet.Run{ID: w.id, Attempt: 1, Path: ".github/workflows/" + file, Event: event, Status: "completed", Conclusion: "success", Created: at}
 	for i := range jobs {
 		jobs[i].ID, jobs[i].URL = w.id*10+int64(i), fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", repo, w.id, i)
+		jobs[i].Attempt = 1
 		if jobs[i].RunnerID > 0 {
 			jobs[i].Started, jobs[i].Completed = at, at.Add(90*time.Second)
 		}
@@ -68,6 +69,9 @@ func (w *watchRig) look() string {
 		w.t.Fatal(err)
 	}
 	if err := w.pods[0].watch(ctx); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.pods[0].usage(ctx); err != nil {
 		w.t.Fatal(err)
 	}
 	return w.strays()
@@ -159,6 +163,101 @@ func TestWatchRerunOfOurRunIsAStray(t *testing.T) {
 	w.wantStrays("example/app/runner.yml:runner x1")
 }
 
+// The dispatcher's own run is clean; started again by hand it is a stray, until
+// the next run of the dispatcher.
+func TestWatchOwnRunStartedAgain(t *testing.T) {
+	w := newWatch(t)
+	own := func(ago time.Duration) fleet.Run {
+		var name string
+		if err := w.pods[0].store.pool.QueryRow(t.Context(), `INSERT INTO dispatches (job_id, repository, job_name, host, slot, state, created, changed, claimed_at)
+			VALUES ($1, 'example/app', 'x', 'github', 'a', 'completed', now(), now(), $2) RETURNING runner_name`, w.id, w.now.Add(-ago)).Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		r := w.run("example/app", "runner.yml", "workflow_dispatch", ago, onGitHub("runner"))
+		w.github.set(func() { w.github.runs["example/app"][0].Title = "Runner " + name })
+		return r
+	}
+	r := own(30 * time.Minute)
+	w.wantStrays("")
+	w.github.set(func() {
+		w.github.runs["example/app"][0].Attempt = 2
+		again := w.github.runJobs[r.ID][0]
+		again.ID, again.Attempt, again.URL, again.Started, again.Completed = again.ID+5, 2, again.URL+"5", w.now.Add(-20*time.Minute), w.now.Add(-19*time.Minute)
+		w.github.runJobs[r.ID] = append(w.github.runJobs[r.ID], again)
+	})
+	w.wantStrays("example/app/runner.yml:runner x1")
+	own(10 * time.Minute)
+	w.wantStrays("")
+}
+
+// A long run whose last job asks for GitHub's machine, with many newer runs.
+func TestWatchFollowsUnfinishedRuns(t *testing.T) {
+	w := newWatch(t)
+	long := w.run("example/new", "long.yml", "push", 100*time.Minute, onOurs("build"))
+	w.github.set(func() { w.github.runs["example/new"][0].Status = "queued" })
+	w.wantStrays("")
+	for i := range 25 {
+		w.run("example/new", "other.yml", "push", time.Duration(90-i)*time.Minute, onOurs("ok"))
+	}
+	w.look()
+	w.github.set(func() {
+		w.github.runs["example/new"][25].Status = "completed"
+		job := onGitHub("report")
+		job.ID, job.Attempt, job.URL, job.Started, job.Completed = 5, 1, "https://github.com/x", w.now.Add(-time.Minute), w.now
+		w.github.runJobs[long.ID] = append(w.github.runJobs[long.ID], job)
+	})
+	w.wantStrays("example/new/long.yml:report x1")
+	reads := w.github.jobReads
+	w.look()
+	if w.github.jobReads != reads {
+		t.Fatal("still read after its end")
+	}
+}
+
+func TestWatchDependabotIsLeftOut(t *testing.T) {
+	w := newWatch(t)
+	for i := range 45 {
+		w.run("example/new", "x", "dynamic", time.Duration(90-i)*time.Minute, onGitHub("update"))
+		w.github.set(func() { w.github.runs["example/new"][0].Path = "dynamic/dependabot/update-graph" })
+	}
+	w.wantStrays("")
+	reads := w.github.listReads
+	w.look()
+	if n := w.github.listReads - reads; n != 4 { // two private repositories, two lists each
+		t.Fatalf("%d lists read", n)
+	}
+	// Another one of GitHub's own workflows is reported and causes no error.
+	w.run("example/new", "x", "dynamic", time.Minute, onGitHub("scan"))
+	w.github.set(func() { w.github.runs["example/new"][0].Path = "dynamic/github-code-scanning/codeql" })
+	w.wantStrays("example/new/dynamic/github-code-scanning/codeql:scan x1")
+	if v, _ := w.pods[0].store.watchState(t.Context()); v.Error != "" {
+		t.Fatal(v.Error)
+	}
+}
+
+func TestWatchSkippedJobsProveNothing(t *testing.T) {
+	for stray, skipped := range map[string]string{"deploy / publish": "deploy", "build (arm)": "build", "build arm": "build ${{ matrix.arch }}"} {
+		w := newWatch(t)
+		w.run("example/new", "ci.yml", "push", time.Hour, onGitHub(stray))
+		w.look()
+		w.run("example/new", "ci.yml", "push", time.Minute, onOurs("other"), fleet.RunJob{Name: skipped})
+		w.wantStrays("example/new/ci.yml:" + stray + " x1")
+	}
+}
+
+func TestWatchUnreadableRunDoesNotStopOthers(t *testing.T) {
+	w := newWatch(t)
+	bad := w.run("example/new", "bad.yml", "push", time.Hour, onGitHub("bad"))
+	w.run("example/new", "ci.yml", "push", time.Minute, onGitHub("lint"))
+	w.github.set(func() { w.github.badRun = bad.ID })
+	w.wantStrays("example/new/ci.yml:lint x1")
+	if v, _ := w.pods[0].store.watchState(t.Context()); !strings.Contains(v.Error, "502") {
+		t.Fatal(v.Error)
+	}
+	w.github.set(func() { w.github.badRun = 0 })
+	w.wantStrays("example/new/ci.yml:lint x1 example/new/bad.yml:bad x1")
+}
+
 func TestWatchFailureIsNotSilent(t *testing.T) {
 	w := newWatch(t)
 	w.run("example/new", "ci.yml", "push", time.Hour, onGitHub("lint"))
@@ -238,5 +337,25 @@ func TestWatchUsageReport(t *testing.T) {
 	}
 	if got := usage(2, 0); got != "example/app/ci.yml:lint x1" {
 		t.Fatal(got)
+	}
+}
+
+func TestWatchUsageFailureIsNotSilent(t *testing.T) {
+	w := newWatch(t)
+	w.look()
+	before, _ := w.pods[0].store.watchState(t.Context())
+	w.github.set(func() { w.github.usageErr = errors.New("GitHub HTTP 403") })
+	if _, err := w.pods[0].store.pool.Exec(t.Context(), `DELETE FROM polls`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.pods[0].usage(t.Context()); err == nil {
+		t.Fatal("no error")
+	}
+	if err := w.pods[0].watch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := w.pods[0].store.watchState(t.Context())
+	if !strings.Contains(after.Error, "403") || !after.OK.Equal(*before.OK) {
+		t.Fatalf("%+v", after)
 	}
 }

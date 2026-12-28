@@ -28,7 +28,9 @@ const (
 	watchEvery = time.Minute
 	watchBack  = 3 * 24 * time.Hour // runs older than this are not looked at
 	watchPages = 5
-	watchRuns  = 150 // runs whose jobs one pass reads at most
+	// A stray of a workflow without a file is dropped when it did not come back.
+	watchForget = 14 * 24 * time.Hour
+	watchRuns   = 150 // runs whose jobs one pass reads at most
 	// Minutes that the usage report may have more than the jobs we know.
 	watchTolerance = 2
 	usageWorkflow  = "(usage report)"
@@ -88,71 +90,114 @@ func (d *Dispatcher) watch(ctx context.Context) error {
 		}
 		note(repo, d.watchRepository(ctx, repo, now, &left))
 	}
-	note("workflows", d.corrected(ctx, repos))
-	if left <= 0 {
+	note("workflows", d.corrected(ctx, repos, now))
+	if left < 0 {
 		problems = append(problems, "more runs than one pass reads")
 	}
 	if len(problems) > 0 {
 		log.Printf("watch: %s", strings.Join(problems, "; "))
 	}
-	return d.store.watched(ctx, strings.Join(problems, "; "), now)
+	return d.store.watched(ctx, strings.Join(problems, "; "), false, now)
 }
 
-// watchRepository reads the jobs of every run that changed since the last pass.
+// watchRepository reads the jobs of every run that is new or was not over at the
+// last pass. One that cannot be read is tried again and does not stop the others.
 func (d *Dispatcher) watchRepository(ctx context.Context, repo string, now time.Time, left *int) error {
 	oldest := now.Add(-watchBack)
 	if since := d.config.Watch.Since; since.After(oldest) {
 		oldest = since
 	}
-	todo := []fleet.Run{}
-	for page := 1; page <= watchPages; page++ {
-		runs, err := d.github.Runs(ctx, repo, page)
-		if err != nil {
-			return err
-		}
-		done, err := d.store.runsDone(ctx, runs)
-		if err != nil {
-			return err
-		}
-		more := len(runs) > 0
+	todo, listed := []fleet.Run{}, map[int64]bool{}
+	add := func(runs []fleet.Run) (known int, err error) {
+		seen, err := d.store.seenRuns(ctx, runs)
 		for _, r := range runs {
-			switch {
-			case r.Created.Before(oldest):
-				more = false
-			case !done[r.ID]:
+			done, there := seen[r.ID]
+			// Dependabot's own runs use no minutes.
+			ignored := r.Created.Before(oldest) || strings.HasPrefix(r.Path, "dynamic/dependabot/")
+			if there || ignored {
+				known++
+			}
+			if !done && !ignored && !listed[r.ID] {
 				todo = append(todo, r)
 			}
+			listed[r.ID] = true
 		}
-		// A page with nothing new ends the search.
-		if !more || len(runs) < 20 || len(done) == len(runs) {
+		return known, err
+	}
+	for page := 1; page <= watchPages; page++ {
+		runs, err := d.github.Runs(ctx, repo, "", page)
+		if err != nil {
+			return err
+		}
+		known, err := add(runs)
+		if err != nil {
+			return err
+		}
+		if len(runs) < 20 || known == len(runs) || runs[len(runs)-1].Created.Before(oldest) {
 			break
 		}
 	}
-	slices.Reverse(todo) // oldest first: a later run may correct an earlier one
-	for _, r := range todo {
-		if *left--; *left < 0 {
-			return nil
+	// A run started again keeps its old place in the list.
+	again, err := d.github.Runs(ctx, repo, "in_progress", 1)
+	if err != nil {
+		return err
+	}
+	if _, err := add(again); err != nil {
+		return err
+	}
+	open, err := d.store.openRuns(ctx, repo)
+	if err != nil {
+		return err
+	}
+	for _, id := range open {
+		if listed[id] {
+			continue
 		}
-		jobs, err := d.github.RunJobs(ctx, repo, r.ID)
+		r, found, err := d.github.OneRun(ctx, repo, id)
 		if err != nil {
 			return err
 		}
-		if err := d.store.saveRun(ctx, repo, r, jobs, d.config.Hosted); err != nil {
-			return err
+		if !found {
+			r = fleet.Run{ID: id, Status: "completed"}
+			if err := d.store.sawRun(ctx, d.store.pool, repo, r); err != nil {
+				return err
+			}
+			continue
 		}
+		todo = append(todo, r)
 	}
-	return nil
+	// Oldest first: a later run may correct an earlier one.
+	slices.SortFunc(todo, func(a, b fleet.Run) int { return a.Created.Compare(b.Created) })
+	var errs error
+	for _, r := range todo {
+		var err error
+		*left--
+		if *left >= 0 {
+			var jobs []fleet.RunJob
+			if jobs, err = d.github.RunJobs(ctx, repo, r.ID); err == nil {
+				err = d.store.saveRun(ctx, repo, r, jobs, d.config.Hosted)
+			}
+		}
+		if err != nil || *left < 0 { // remember it: it may leave the first page
+			r.Status = "unread"
+			err = errors.Join(err, d.store.sawRun(ctx, d.store.pool, repo, r))
+		}
+		errs = errors.Join(errs, err)
+	}
+	return errs
 }
 
 // corrected removes the strays whose workflow or repository is gone.
-func (d *Dispatcher) corrected(ctx context.Context, repos []string) error {
+func (d *Dispatcher) corrected(ctx context.Context, repos []string, now time.Time) error {
 	list, err := d.store.strays(ctx)
 	if err != nil {
 		return err
 	}
 	for _, s := range list {
 		gone := d.repos.Known() && !slices.Contains(repos, s.Repository)
-		if !gone && s.Workflow != usageWorkflow {
+		if strings.HasPrefix(s.Workflow, "dynamic/") { // it has no file and no state
+			gone = gone || now.Sub(s.Last) > watchForget
+		} else if !gone && s.Workflow != usageWorkflow {
 			state, e := d.github.WorkflowState(ctx, s.Repository, s.Workflow)
 			err = errors.Join(err, e)
 			gone = state == "deleted" || strings.HasPrefix(state, "disabled")
@@ -175,7 +220,13 @@ func (d *Dispatcher) checkUsage(ctx context.Context, u fleet.Usage, now time.Tim
 	if from.Before(d.config.Watch.Since) {
 		from = today
 	}
-	var errs error
+	if from.Before(d.config.Watch.Since) {
+		return nil // the watch did not see the whole day
+	}
+	if !d.repos.Known() {
+		return errors.New("the list of repositories is not known")
+	}
+	still := []string{}
 	for _, r := range u.Repositories {
 		name := d.config.Organization + "/" + r.Name
 		if !d.repos.Private(name) {
@@ -189,35 +240,50 @@ func (d *Dispatcher) checkUsage(ctx context.Context, u fleet.Usage, now time.Tim
 		if err != nil {
 			return err
 		}
-		s := Stray{Repository: name, Workflow: usageWorkflow}
-		if over := minutes - known; over > watchTolerance && !from.Before(d.config.Watch.Since) {
-			s.Job = fmt.Sprintf("%.0f minutes that no known job explains", over)
-			s.URL, s.First = "https://github.com/"+name+"/actions", now
-			errs = errors.Join(errs, d.store.addStray(ctx, d.store.pool, s))
-		} else {
-			errs = errors.Join(errs, d.store.dropStray(ctx, s))
+		if over := minutes - known; over > watchTolerance {
+			still = append(still, name)
+			if err := d.store.addStray(ctx, d.store.pool, Stray{Repository: name, Workflow: usageWorkflow, First: now,
+				Job: fmt.Sprintf("%.0f minutes that no known job explains", over), URL: "https://github.com/" + name + "/actions"}); err != nil {
+				return err
+			}
 		}
 	}
-	return errs
+	_, err := d.store.pool.Exec(ctx, `DELETE FROM strays WHERE workflow = $1 AND NOT repository = ANY($2)`, usageWorkflow, still)
+	return err
 }
 
-// runsDone tells which runs were read after they had ended.
-func (s *Store) runsDone(ctx context.Context, runs []fleet.Run) (map[int64]bool, error) {
+// seenRuns returns the runs seen before in the same attempt, and whether they
+// were read after they had ended.
+func (s *Store) seenRuns(ctx context.Context, runs []fleet.Run) (map[int64]bool, error) {
 	ids, attempts := make([]int64, len(runs)), make([]int32, len(runs))
 	for i, r := range runs {
 		ids[i], attempts[i] = r.ID, int32(r.Attempt)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT w.run_id FROM watched_runs w JOIN unnest($1::bigint[], $2::int[]) AS r(id, attempt)
+	rows, err := s.pool.Query(ctx, `SELECT w.run_id, w.done FROM watched_runs w JOIN unnest($1::bigint[], $2::int[]) AS r(id, attempt)
 		ON w.run_id = r.id AND w.attempt = r.attempt`, ids, attempts)
 	if err != nil {
 		return nil, err
 	}
-	list, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	out := map[int64]bool{}
-	for _, id := range list {
-		out[id] = true
-	}
+	var id int64
+	var done bool
+	_, err = pgx.ForEachRow(rows, []any{&id, &done}, func() error { out[id] = done; return nil })
 	return out, err
+}
+
+// openRuns returns the runs that were not over, or not readable, when last seen.
+func (s *Store) openRuns(ctx context.Context, repo string) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT run_id FROM watched_runs WHERE repository = $1 AND NOT done ORDER BY run_id`, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int64])
+}
+
+func (s *Store) sawRun(ctx context.Context, q execer, repo string, r fleet.Run) error {
+	_, err := q.Exec(ctx, `INSERT INTO watched_runs (run_id, repository, attempt, done, at) VALUES ($1, $2, $3, $4, clock_timestamp())
+		ON CONFLICT (run_id) DO UPDATE SET attempt = excluded.attempt, done = excluded.done, at = excluded.at`, r.ID, repo, r.Attempt, r.Status == "completed")
+	return err
 }
 
 // saveRun records a run's jobs on GitHub's machines, and what they mean for the
@@ -229,22 +295,25 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 			return err
 		}
 		var stray *Stray
-		names := map[string]bool{} // job -> its labels are known and not GitHub's
+		unproven := []string{} // skipped jobs show no labels
 		for _, j := range jobs {
 			if !j.OnGitHub() {
-				names[j.Name] = len(j.Labels) > 0
+				if len(j.Labels) == 0 {
+					unproven = append(unproven, j.Name)
+				}
 				continue
 			}
-			names[j.Name] = false
 			at := j.Started
 			if at.IsZero() {
 				at = j.Created
 			}
+			own := ours && j.Attempt == 1
 			if _, err := tx.Exec(ctx, `INSERT INTO github_jobs (job_id, repository, started, minutes, ours) VALUES ($1, $2, $3, $4, $5)
-				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes`, j.ID, repo, at, j.Minutes(), ours); err != nil {
+				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes`, j.ID, repo, at, j.Minutes(), own); err != nil {
 				return err
 			}
-			if !ours && stray == nil {
+			// Of any attempt: starting a run again does not correct its workflow.
+			if !own && stray == nil {
 				stray = &Stray{Repository: repo, Workflow: r.Workflow(), Event: r.Event, Job: j.Name,
 					Machine: strings.Join(j.Labels, ", "), URL: j.URL, First: at}
 			}
@@ -253,35 +322,31 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 		case stray != nil:
 			err = s.addStray(ctx, tx, *stray)
 		case r.Status == "completed" && (r.Conclusion == "success" || r.Conclusion == "failure"):
-			// Clean, and later than the stray. A skipped job shows no labels, so it
-			// proves nothing.
-			unproven := []string{}
-			for name, clean := range names {
-				if !clean {
-					unproven = append(unproven, name)
-				}
-			}
-			_, err = tx.Exec(ctx, `DELETE FROM strays WHERE repository = $1 AND workflow = $2 AND event = $3 AND last < $4 AND NOT jobs && $5`,
+			// Clean, and later than the stray. A skipped job proves nothing about a
+			// stray of its name, nor "build" about "build (arm)" or "build / image".
+			_, err = tx.Exec(ctx, `DELETE FROM strays WHERE repository = $1 AND workflow = $2 AND event = $3 AND last < $4
+				AND NOT EXISTS (SELECT 1 FROM unnest(jobs) j, unnest($5::text[]) n
+					WHERE j = n OR starts_with(j, n || ' / ') OR starts_with(j, n || ' (') OR position('${{' IN n) > 0 AND starts_with(j, split_part(n, '${{', 1)))`,
 				repo, r.Workflow(), r.Event, r.Created, unproven)
 		}
-		if err == nil && r.Status == "completed" {
-			_, err = tx.Exec(ctx, `INSERT INTO watched_runs VALUES ($1, $2, clock_timestamp())
-				ON CONFLICT (run_id) DO UPDATE SET attempt = excluded.attempt, at = excluded.at`, r.ID, r.Attempt)
+		if err != nil {
+			return err
 		}
-		return err
+		return s.sawRun(ctx, tx, repo, r)
 	})
 }
 
 // startedByUs says whether the dispatcher started this run of its own workflow.
 // The run's title must contain the runner's name. Each dispatch counts for one
-// run, and only for its first attempt, so a copy or a re-run by hand is a stray.
+// run, and saveRun lets only its first attempt pass, so a copy or a re-run by hand is
+// a stray.
 func startedByUs(ctx context.Context, tx pgx.Tx, repo string, r fleet.Run, hosted *Hosted) (bool, error) {
-	if hosted == nil || r.Attempt != 1 || r.Event != "workflow_dispatch" || r.Workflow() != hosted.Workflow {
+	if hosted == nil || r.Event != "workflow_dispatch" || r.Workflow() != hosted.Workflow {
 		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `UPDATE dispatches SET github_run = $1 WHERE id = (SELECT id FROM dispatches
-		WHERE runner_name = ANY($2) AND lower(repository) = lower($3) AND claimed_at BETWEEN $4::timestamptz - interval '10 minutes' AND $4::timestamptz + interval '2 minutes'
-			AND (github_run IS NULL OR github_run = $1) LIMIT 1)`, r.ID, strings.Fields(r.Title), repo, r.Created)
+		WHERE runner_name = ANY($2) AND lower(repository) = lower($3) AND (github_run = $1 OR github_run IS NULL
+				AND claimed_at BETWEEN $4::timestamptz - interval '10 minutes' AND $4::timestamptz + interval '2 minutes') LIMIT 1)`, r.ID, strings.Fields(r.Title), repo, r.Created)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -315,24 +380,29 @@ func (s *Store) strays(ctx context.Context) ([]Stray, error) {
 }
 
 func (s *Store) knownMinutes(ctx context.Context, repo string, from time.Time) (minutes float64, err error) {
-	// A job that began before midnight may be counted for the next day.
-	err = s.pool.QueryRow(ctx, `SELECT coalesce(sum(minutes), 0) FROM github_jobs WHERE repository = $1 AND started >= $2::timestamptz - interval '6 hours'`, repo, from).Scan(&minutes)
+	err = s.pool.QueryRow(ctx, `SELECT coalesce(sum(minutes), 0) FROM github_jobs WHERE repository = $1 AND started + minutes * interval '1 minute' >= $2`, repo, from).Scan(&minutes)
 	return minutes, err
 }
 
-func (s *Store) watched(ctx context.Context, problem string, at time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO watch_state VALUES (true, CASE WHEN $1 = '' THEN $2::timestamptz END, $1)
-		ON CONFLICT (one) DO UPDATE SET ok = coalesce(excluded.ok, watch_state.ok), problem = excluded.problem`, problem, at)
+// watched records a pass; usage is the check of the usage report.
+func (s *Store) watched(ctx context.Context, problem string, usage bool, at time.Time) error {
+	ok, text := "ok", "problem"
+	if usage {
+		ok, text = "usage_ok", "usage_problem"
+	}
+	_, err := s.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO watch_state (one, %[1]s, %[2]s) VALUES (true, CASE WHEN $1 = '' THEN $2::timestamptz END, $1)
+		ON CONFLICT (one) DO UPDATE SET %[1]s = coalesce(excluded.%[1]s, watch_state.%[1]s), %[2]s = excluded.%[2]s`, ok, text), problem, at)
 	return err
 }
 
-// watchState is nil when the watch is off.
+// watchState is nil when the watch is off. OK is the older of the two checks.
 func (s *Store) watchState(ctx context.Context) (*WatchState, error) {
 	if s.watch == nil {
 		return nil, nil
 	}
 	v := &WatchState{Since: s.watch.Since}
-	err := s.pool.QueryRow(ctx, `SELECT ok, problem FROM watch_state`).Scan(&v.OK, &v.Error)
+	err := s.pool.QueryRow(ctx, `SELECT CASE WHEN ok IS NOT NULL AND usage_ok IS NOT NULL THEN least(ok, usage_ok) END,
+		concat_ws('; ', nullif(problem, ''), nullif(usage_problem, '')) FROM watch_state`).Scan(&v.OK, &v.Error)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
