@@ -23,6 +23,9 @@ type Run struct {
 	Conclusion string    `json:"conclusion"`
 	URL        string    `json:"html_url"`
 	Created    time.Time `json:"run_started_at"` // of this attempt
+	HeadRepo   *struct {
+		FullName string `json:"full_name"`
+	} `json:"head_repository"`
 }
 
 // Workflow is the file name of the run's workflow. For GitHub's own ones, such as

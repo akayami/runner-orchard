@@ -24,6 +24,8 @@ type QueuedJob struct {
 	Name   string
 	Labels []string
 	Fork   bool
+	// Unlisted: GitHub's lists of queued and running runs lacked its run.
+	Unlisted bool
 }
 
 // RunningJob is a job a runner has or had. GitHub may give a runner another
@@ -55,6 +57,7 @@ type Queue struct {
 	Busy     []int64
 	Running  []RunningJob
 	Complete bool
+	Problem  error // the newest runs could not be read; the rest is good
 }
 
 // ErrRunnerBusy is returned when GitHub refuses to delete a runner with a job.
@@ -65,6 +68,8 @@ var workflowName = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.ya?ml$`)
 // Queue lists the queued jobs of a repository. Runs in progress count too: a
 // job that needs another one is queued while its run is already in progress. Queued
 // runs come first: a run that starts in between is then in the second list.
+// GitHub's lists by status sometimes lack a waiting run for minutes. So the newest
+// runs of any status are read too, and those that are not over are looked at.
 func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 	out := Queue{Complete: true}
 	if !ValidScope("repos/" + repo) {
@@ -103,7 +108,32 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 			}
 		}
 	}
+	if err := g.unlisted(ctx, repo, seen, &out); err != nil {
+		out.Complete, out.Problem = false, err
+	}
 	return out, nil
+}
+
+// unlisted adds the jobs of the newest runs that are not over and not in seen.
+func (g *GitHub) unlisted(ctx context.Context, repo string, seen map[int64]bool, out *Queue) error {
+	newest, err := g.Runs(ctx, repo, "", 1)
+	if err != nil {
+		return err
+	}
+	for _, run := range newest {
+		if seen[run.ID] || run.Status == "completed" {
+			continue
+		}
+		before := len(out.Jobs)
+		fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
+		if err := g.jobs(ctx, repo, run.ID, "latest", fork, out); err != nil {
+			return err
+		}
+		for i := range out.Jobs[before:] {
+			out.Jobs[before+i].Unlisted = true
+		}
+	}
+	return nil
 }
 
 // jobs adds the jobs of one run; filter is "latest", or "all" with earlier attempts.
