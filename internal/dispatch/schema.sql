@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS watched_runs (
   repository text NOT NULL,
   attempt int NOT NULL,
   done boolean NOT NULL, -- read after it had ended
+  first timestamptz NOT NULL DEFAULT now(),
   at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS github_jobs (

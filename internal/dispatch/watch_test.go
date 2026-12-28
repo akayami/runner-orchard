@@ -343,7 +343,10 @@ func TestWatchUsageReport(t *testing.T) {
 func TestWatchUsageFailureIsNotSilent(t *testing.T) {
 	w := newWatch(t)
 	w.look()
-	before, _ := w.pods[0].store.watchState(t.Context())
+	before, err := w.pods[0].store.Now(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	w.github.set(func() { w.github.usageErr = errors.New("GitHub HTTP 403") })
 	if _, err := w.pods[0].store.pool.Exec(t.Context(), `DELETE FROM polls`); err != nil {
 		t.Fatal(err)
@@ -355,7 +358,34 @@ func TestWatchUsageFailureIsNotSilent(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, _ := w.pods[0].store.watchState(t.Context())
-	if !strings.Contains(after.Error, "403") || !after.OK.Equal(*before.OK) {
+	if !strings.Contains(after.Error, "403") || after.OK == nil || after.OK.After(before) {
 		t.Fatalf("%+v", after)
 	}
+}
+
+// An older run that can no longer be asked for does not hide newer ones.
+func TestWatchUnreadableOldRun(t *testing.T) {
+	w := newWatch(t)
+	old := w.run("example/new", "old.yml", "push", 100*time.Minute, onOurs("ok"))
+	w.github.set(func() { w.github.runs["example/new"][0].Status = "in_progress" })
+	w.wantStrays("")
+	for i := range 25 {
+		w.run("example/new", "other.yml", "push", time.Duration(90-i)*time.Minute, onOurs("ok"))
+	}
+	w.github.set(func() { w.github.runs["example/new"][25].Status = "queued" })
+	w.look()
+	w.github.set(func() { w.github.badRun = old.ID })
+	w.run("example/new", "ci.yml", "push", time.Minute, onGitHub("lint"))
+	w.wantStrays("example/new/ci.yml:lint x1")
+	if v, _ := w.pods[0].store.watchState(t.Context()); !strings.Contains(v.Error, "502") {
+		t.Fatal(v.Error)
+	}
+}
+
+func TestWatchSkippedMatrixWithoutAName(t *testing.T) {
+	w := newWatch(t)
+	w.run("example/new", "ci.yml", "push", time.Hour, onGitHub("lint"))
+	w.look()
+	w.run("example/new", "ci.yml", "push", time.Minute, onOurs("lint"), fleet.RunJob{Name: "${{ matrix.target }}"})
+	w.wantStrays("")
 }

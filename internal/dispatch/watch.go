@@ -107,6 +107,7 @@ func (d *Dispatcher) watchRepository(ctx context.Context, repo string, now time.
 	if since := d.config.Watch.Since; since.After(oldest) {
 		oldest = since
 	}
+	var errs error
 	todo, listed := []fleet.Run{}, map[int64]bool{}
 	add := func(runs []fleet.Run) (known int, err error) {
 		seen, err := d.store.seenRuns(ctx, runs)
@@ -154,8 +155,9 @@ func (d *Dispatcher) watchRepository(ctx context.Context, repo string, now time.
 			continue
 		}
 		r, found, err := d.github.OneRun(ctx, repo, id)
-		if err != nil {
-			return err
+		if err != nil { // the others can still be read
+			errs = errors.Join(errs, err)
+			continue
 		}
 		if !found {
 			r = fleet.Run{ID: id, Status: "completed"}
@@ -168,7 +170,6 @@ func (d *Dispatcher) watchRepository(ctx context.Context, repo string, now time.
 	}
 	// Oldest first: a later run may correct an earlier one.
 	slices.SortFunc(todo, func(a, b fleet.Run) int { return a.Created.Compare(b.Created) })
-	var errs error
 	for _, r := range todo {
 		var err error
 		*left--
@@ -272,8 +273,9 @@ func (s *Store) seenRuns(ctx context.Context, runs []fleet.Run) (map[int64]bool,
 }
 
 // openRuns returns the runs that were not over, or not readable, when last seen.
+// After two weeks a run is given up; the usage report still shows its minutes.
 func (s *Store) openRuns(ctx context.Context, repo string) ([]int64, error) {
-	rows, err := s.pool.Query(ctx, `SELECT run_id FROM watched_runs WHERE repository = $1 AND NOT done ORDER BY run_id`, repo)
+	rows, err := s.pool.Query(ctx, `SELECT run_id FROM watched_runs WHERE repository = $1 AND NOT done AND first > now() - interval '14 days' ORDER BY run_id`, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -326,7 +328,7 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 			// stray of its name, nor "build" about "build (arm)" or "build / image".
 			_, err = tx.Exec(ctx, `DELETE FROM strays WHERE repository = $1 AND workflow = $2 AND event = $3 AND last < $4
 				AND NOT EXISTS (SELECT 1 FROM unnest(jobs) j, unnest($5::text[]) n
-					WHERE j = n OR starts_with(j, n || ' / ') OR starts_with(j, n || ' (') OR position('${{' IN n) > 0 AND starts_with(j, split_part(n, '${{', 1)))`,
+					WHERE j = n OR starts_with(j, n || ' / ') OR starts_with(j, n || ' (') OR position('${{' IN n) > 1 AND starts_with(j, split_part(n, '${{', 1)))`,
 				repo, r.Workflow(), r.Event, r.Created, unproven)
 		}
 		if err != nil {

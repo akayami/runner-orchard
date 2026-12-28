@@ -877,6 +877,9 @@ func (g *fakeGitHub) OneRun(_ context.Context, repo string, id int64) (fleet.Run
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	for _, r := range g.runs[repo] {
+		if g.badRun == id {
+			return fleet.Run{}, false, errors.New("GitHub HTTP 502")
+		}
 		if r.ID == id {
 			return r, true, nil
 		}

@@ -19,7 +19,7 @@ type GitHub struct {
 	Token      func() string
 	Client     *http.Client
 	answers    answers    // of the queue and everything else
-	lists      answers    // of Runs: large, and they must not push out the others
+	runs       answers    // of the watch: large, and they must not push out the others
 	limits     sync.Mutex // guards the two below
 	RetryAfter time.Time
 	remaining  int // requests left in this window, from the last answer
@@ -32,6 +32,7 @@ type answers struct {
 	etags map[string]string
 	data  map[string][]byte
 	bytes int
+	limit int // answersBytes when smaller
 }
 
 const answersBytes = 8 * 1024 * 1024
@@ -81,21 +82,22 @@ func (g *GitHub) noteLimits(resp *http.Response) {
 }
 
 func NewGitHub(token func() string) *GitHub {
-	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, remaining: -1}
+	return &GitHub{Base: "https://api.github.com", Token: token, Client: &http.Client{Timeout: 12 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse }}, runs: answers{limit: 2 * answersBytes}, remaining: -1}
 }
 func (g *GitHub) get(ctx context.Context, path string, out any) error {
-	return g.cached(ctx, &g.answers, path, out)
+	_, err := g.cached(ctx, &g.answers, path, out)
+	return err
 }
 
-func (g *GitHub) cached(ctx context.Context, c *answers, path string, out any) error {
+func (g *GitHub) cached(ctx context.Context, c *answers, path string, out any) (code int, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := g.blocked(); err != nil {
-		return err
+		return 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", g.Base+path, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if token := g.Token(); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -107,33 +109,33 @@ func (g *GitHub) cached(ctx context.Context, c *answers, path string, out any) e
 	}
 	resp, err := g.Client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub request unavailable")
+		return 0, fmt.Errorf("GitHub request unavailable")
 	}
 	defer resp.Body.Close()
 	g.noteLimits(resp)
 	if resp.StatusCode == 304 {
 		if data, ok := c.data[path]; ok {
-			return json.Unmarshal(data, out)
+			return resp.StatusCode, json.Unmarshal(data, out)
 		}
-		return fmt.Errorf("GitHub cache unavailable")
+		return resp.StatusCode, fmt.Errorf("GitHub cache unavailable")
 	}
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("GitHub HTTP %d for %s", resp.StatusCode, strings.Split(path, "?")[0])
+		return resp.StatusCode, fmt.Errorf("GitHub HTTP %d for %s", resp.StatusCode, strings.Split(path, "?")[0])
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024+1))
 	if err != nil || len(data) > 4*1024*1024 {
-		return fmt.Errorf("GitHub response too large or unreadable")
+		return resp.StatusCode, fmt.Errorf("GitHub response too large or unreadable")
 	}
 	if err = json.Unmarshal(data, out); err != nil {
-		return fmt.Errorf("invalid GitHub response")
+		return resp.StatusCode, fmt.Errorf("invalid GitHub response")
 	}
-	if c.data == nil || len(c.data) >= 512 || c.bytes+len(data)-len(c.data[path]) > answersBytes {
+	if c.data == nil || len(c.data) >= 512 || c.bytes+len(data)-len(c.data[path]) > max(c.limit, answersBytes) {
 		c.data, c.etags, c.bytes = map[string][]byte{}, map[string]string{}, 0
 	}
 	c.bytes += len(data) - len(c.data[path])
 	c.data[path] = data
 	c.etags[path] = resp.Header.Get("ETag")
-	return nil
+	return resp.StatusCode, nil
 }
 
 // GroupsSnapshot builds one atomic runner-group snapshot for an organization:

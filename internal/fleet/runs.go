@@ -90,7 +90,7 @@ func (g *GitHub) Runs(ctx context.Context, repo, status string, page int) ([]Run
 	}
 	var err error
 	if page == 1 {
-		err = g.cached(ctx, &g.lists, path, &out)
+		_, err = g.cached(ctx, &g.runs, path, &out)
 	} else {
 		_, err = g.call(ctx, "GET", path, nil, &out)
 	}
@@ -108,7 +108,7 @@ func (g *GitHub) OneRun(ctx context.Context, repo string, id int64) (run Run, fo
 	if !ValidScope("repos/" + repo) {
 		return run, false, fmt.Errorf("invalid repository")
 	}
-	code, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d?exclude_pull_requests=true", repo, id), nil, &run)
+	code, err := g.cached(ctx, &g.runs, fmt.Sprintf("/repos/%s/actions/runs/%d?exclude_pull_requests=true", repo, id), &run)
 	if code == http.StatusNotFound {
 		return run, false, nil
 	}
@@ -125,7 +125,7 @@ func (g *GitHub) RunJobs(ctx context.Context, repo string, run int64) ([]RunJob,
 		var out struct {
 			Jobs *[]RunJob `json:"jobs"`
 		}
-		if _, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", repo, run, page), nil, &out); err != nil {
+		if _, err := g.cached(ctx, &g.runs, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=all&per_page=100&page=%d", repo, run, page), &out); err != nil {
 			return nil, err
 		}
 		if out.Jobs == nil {
@@ -147,7 +147,7 @@ func (g *GitHub) WorkflowState(ctx context.Context, repo, file string) (string, 
 	var out struct {
 		State string `json:"state"`
 	}
-	code, err := g.call(ctx, "GET", fmt.Sprintf("/repos/%s/actions/workflows/%s", repo, url.PathEscape(file)), nil, &out)
+	code, err := g.cached(ctx, &g.runs, fmt.Sprintf("/repos/%s/actions/workflows/%s", repo, url.PathEscape(file)), &out)
 	if code == http.StatusNotFound {
 		return "deleted", nil
 	}
