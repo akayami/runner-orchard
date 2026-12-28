@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,17 +25,19 @@ import (
 var assets embed.FS
 
 type Config struct {
-	Listen         string                 `json:"listen"`
-	AllowedHosts   []string               `json:"allowed_hosts"`
-	Scopes         []string               `json:"scopes"`
-	Repositories   []string               `json:"repositories"`
-	TokenFile      string                 `json:"token_file"`
-	PollSeconds    int                    `json:"poll_seconds"`
-	Provisioning   Provisioning           `json:"provisioning"`
-	Runners        []fleet.DeclaredRunner `json:"runners,omitempty"`
-	RunnerSets     []RunnerSet            `json:"runner_sets,omitempty"`
-	MacWorkers     []WorkerBinding        `json:"mac_workers,omitempty"`
-	WindowsWorkers []WorkerBinding        `json:"windows_workers,omitempty"`
+	Listen       string   `json:"listen"`
+	AllowedHosts []string `json:"allowed_hosts"`
+	Scopes       []string `json:"scopes"`
+	Repositories []string `json:"repositories"`
+	// PrivateRepositories adds every private repository of the scopes' organizations.
+	PrivateRepositories bool                   `json:"private_repositories,omitempty"`
+	TokenFile           string                 `json:"token_file"`
+	PollSeconds         int                    `json:"poll_seconds"`
+	Provisioning        Provisioning           `json:"provisioning"`
+	Runners             []fleet.DeclaredRunner `json:"runners,omitempty"`
+	RunnerSets          []RunnerSet            `json:"runner_sets,omitempty"`
+	MacWorkers          []WorkerBinding        `json:"mac_workers,omitempty"`
+	WindowsWorkers      []WorkerBinding        `json:"windows_workers,omitempty"`
 	// DispatchURL is the base URL of "orchard dispatch", for the Dispatch view.
 	DispatchURL string `json:"dispatch_url,omitempty"`
 }
@@ -51,6 +54,9 @@ func (c Config) Validate() error {
 	}
 	if len(c.Scopes) > 32 || len(c.Repositories) > 32 {
 		return fmt.Errorf("scope limit exceeded")
+	}
+	if c.PrivateRepositories && !slices.ContainsFunc(c.Scopes, func(s string) bool { return strings.HasPrefix(s, "orgs/") }) {
+		return fmt.Errorf("private_repositories needs an orgs/ scope")
 	}
 	for _, s := range c.Scopes {
 		if !fleet.ValidScope(s) {

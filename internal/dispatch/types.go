@@ -39,10 +39,15 @@ type Slot struct {
 	Name         string   `json:"name"`
 	Labels       []string `json:"labels"`       // complete list, including self-hosted, linux, x64
 	RunnerGroup  string   `json:"runner_group"` // by name
-	Repositories []string `json:"repositories"` // owner/name; which repositories may use it
+	Repositories []string `json:"repositories"` // owner/name, or AllPrivate; which repositories may use it
 	Exclusive    bool     `json:"exclusive,omitempty"`
 	FreeDisk     bool     `json:"free_disk,omitempty"` // github host: remove preinstalled software first
 }
+
+// AllPrivate in a slot's repositories stands for every private repository of the
+// organization, but not for code from forks (needs private_repositories in the
+// configuration).
+const AllPrivate = "private"
 
 // Job is one queued job seen by a poll. FirstSeen comes from the store.
 type Job struct {
@@ -51,6 +56,7 @@ type Job struct {
 	Name       string
 	Labels     []string
 	Fork       bool // the code is from a fork: never on a github host
+	Private    bool // of a private repository of the organization
 	FirstSeen  time.Time
 }
 

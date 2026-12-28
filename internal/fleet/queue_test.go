@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -449,9 +450,9 @@ func TestActionsUsage(t *testing.T) {
 	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
 	// Linux, macOS and Windows minutes, storage and another product left out.
 	items := `{"usageItems":[` +
-		`{"date":"2026-12-25T21:21:44Z","product":"actions","sku":"Actions Linux","unitType":"Minutes","grossAmount":0.17},` +
-		`{"date":"2026-12-25","product":"Actions","sku":"Actions macOS","unitType":"minutes","grossAmount":0.08},` +
-		`{"date":"2026-12-24T08:00:00Z","product":"actions","sku":"Actions Windows","unitType":"Minutes","grossAmount":0.05},` +
+		`{"date":"2026-12-25T21:21:44Z","product":"actions","sku":"Actions Linux","unitType":"Minutes","quantity":28,"grossAmount":0.20,"netAmount":0.02,"repositoryName":"app"},` +
+		`{"date":"2026-12-25","product":"Actions","sku":"Actions macOS","unitType":"minutes","quantity":1,"grossAmount":0.05,"repositoryName":"tool"},` +
+		`{"date":"2026-12-24T08:00:00Z","product":"actions","sku":"Actions Windows","unitType":"Minutes","grossAmount":0.05,"repositoryName":"tool"},` +
 		`{"date":"2026-12-25T09:00:00Z","product":"actions","sku":"Actions Storage","unitType":"GB-hrs","grossAmount":9.99},` +
 		`{"date":"2026-12-25T09:00:00Z","product":"codespaces","unitType":"Minutes","grossAmount":7.77}]}`
 
@@ -472,6 +473,14 @@ func TestActionsUsage(t *testing.T) {
 		if usage.Day < 0.24 || usage.Day >= 0.26 {
 			t.Fatalf("Day = %v", usage.Day)
 		}
+		if len(usage.Repositories) != 2 || usage.Repositories[0].Name != "app" || usage.Repositories[0].Minutes != 28 || usage.Billed != 0.02 {
+			t.Fatalf("%+v", usage)
+		}
+		counted := usage.Counted(func(name string) bool { return name == "tool" })
+		if counted.Month != 0.20 || counted.Day != 0.20 || counted.Billed != 0.02 ||
+			!counted.Repositories[1].Public || counted.Repositories[0].Public {
+			t.Fatalf("%+v", counted)
+		}
 	})
 
 	t.Run("empty list is zero", func(t *testing.T) {
@@ -479,7 +488,7 @@ func TestActionsUsage(t *testing.T) {
 			w.Write([]byte(`{"usageItems":[]}`))
 		}))
 		usage, err := g.ActionsUsage(ctx, "octo", now)
-		if err != nil || usage != (Usage{}) {
+		if err != nil || !reflect.DeepEqual(usage, Usage{}) {
 			t.Fatal(usage, err)
 		}
 	})

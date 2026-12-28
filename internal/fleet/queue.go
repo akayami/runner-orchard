@@ -2,6 +2,7 @@ package fleet
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -154,9 +156,33 @@ func (g *GitHub) StartWorkflow(ctx context.Context, repo, workflow, ref string, 
 	return err
 }
 
-// Usage is the Actions billing of one month.
+// Usage is the Actions minutes of one month. The amounts are list prices, before
+// the free minutes; Billed is what the minutes really cost.
 type Usage struct {
-	Month, Day float64
+	Month, Day, Billed float64
+	Repositories       []RepositoryUsage // most used first
+}
+
+// RepositoryUsage is one repository's share. Name has no owner.
+type RepositoryUsage struct {
+	Name    string  `json:"name"`
+	Minutes float64 `json:"minutes"`
+	Month   float64 `json:"month_usd"`
+	Day     float64 `json:"day_usd"`
+	Public  bool    `json:"public,omitempty"` // uses no free minutes
+}
+
+// Counted leaves out the public repositories: their minutes are free and do not
+// come out of the organization's free minutes.
+func (u Usage) Counted(public func(name string) bool) Usage {
+	out := Usage{Billed: u.Billed}
+	for _, r := range u.Repositories {
+		if r.Public = public(r.Name); !r.Public {
+			out.Month, out.Day = out.Month+r.Month, out.Day+r.Day
+		}
+		out.Repositories = append(out.Repositories, r)
+	}
+	return out
 }
 
 // ActionsUsage sums the Actions minutes of the month of now (UTC) through the
@@ -170,7 +196,10 @@ func (g *GitHub) ActionsUsage(ctx context.Context, org string, now time.Time) (U
 			Date        string  `json:"date"`
 			Product     string  `json:"product"`
 			UnitType    string  `json:"unitType"`
+			Quantity    float64 `json:"quantity"`
 			GrossAmount float64 `json:"grossAmount"`
+			NetAmount   float64 `json:"netAmount"`
+			Repository  string  `json:"repositoryName"`
 		} `json:"usageItems"`
 	}
 	now = now.UTC()
@@ -182,6 +211,7 @@ func (g *GitHub) ActionsUsage(ctx context.Context, org string, now time.Time) (U
 		return Usage{}, fmt.Errorf("GitHub returned no usage items")
 	}
 	var usage Usage
+	repos := map[string]*RepositoryUsage{}
 	for _, item := range *out.Items {
 		if !strings.EqualFold(item.Product, "actions") || !strings.EqualFold(item.UnitType, "Minutes") {
 			continue
@@ -196,11 +226,26 @@ func (g *GitHub) ActionsUsage(ctx context.Context, org string, now time.Time) (U
 		if err != nil {
 			return Usage{}, fmt.Errorf("GitHub returned an unreadable usage date")
 		}
+		r := repos[item.Repository]
+		if r == nil {
+			r = &RepositoryUsage{Name: item.Repository}
+			repos[item.Repository] = r
+		}
 		usage.Month += item.GrossAmount
+		usage.Billed += item.NetAmount
+		r.Month += item.GrossAmount
+		r.Minutes += item.Quantity
 		if date.UTC().Year() == now.Year() && date.UTC().YearDay() == now.YearDay() {
 			usage.Day += item.GrossAmount
+			r.Day += item.GrossAmount
 		}
 	}
+	for _, r := range repos {
+		usage.Repositories = append(usage.Repositories, *r)
+	}
+	slices.SortFunc(usage.Repositories, func(a, b RepositoryUsage) int {
+		return cmp.Or(cmp.Compare(b.Month, a.Month), strings.Compare(a.Name, b.Name))
+	})
 	return usage, nil
 }
 

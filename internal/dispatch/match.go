@@ -140,7 +140,7 @@ func validateSlots(h Host) error {
 			return fmt.Errorf("slot %s: at least one repository is required", s.Name)
 		}
 		for _, r := range s.Repositories {
-			if !repoRe.MatchString(r) {
+			if !repoRe.MatchString(r) && (r != AllPrivate || h.Kind == KindGitHub) {
 				return fmt.Errorf("slot %s: bad repository %q", s.Name, r)
 			}
 		}
@@ -168,7 +168,7 @@ func (s Slot) Serves(j Job) bool {
 	}
 	repo := strings.ToLower(j.Repository)
 	for _, r := range s.Repositories {
-		if strings.ToLower(r) == repo {
+		if strings.ToLower(r) == repo || r == AllPrivate && j.Private && !j.Fork {
 			return true
 		}
 	}
