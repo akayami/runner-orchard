@@ -101,6 +101,11 @@ stop it and delete the runner in GitHub, then delete `state/<slot>`.
 
 ## Single-use runners
 
+Every job starts in an empty work folder: `ci/jit-clean.sh` empties the `work-N`
+volume, including `_tool` and `_actions`, before the runner starts, and the
+runner does not start when something is left. Only the slot's Docker images and
+build cache are kept. `test_jit_clean.sh` tests this.
+
 `orchard agent` starts one single-use (JIT) runner per queued job, on orders
 from the dispatcher (see `docs/dispatch.md`). No registration is stored on the
 host. `compose.jit.yaml` overrides `compose.yaml` (Docker Compose 2.24.4 or

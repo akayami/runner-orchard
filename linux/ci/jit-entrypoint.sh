@@ -8,6 +8,13 @@ cd /home/runner
 /opt/orchard/slot-prepare.sh </dev/null || true
 for _ in $(seq 1 120); do docker info </dev/null >/dev/null 2>&1 && break; sleep 1; done
 /opt/orchard/job-completed.sh </dev/null
+# A job starts without anything of an earlier one, or not at all. A container
+# that is still there could write into the folder again.
+if [ -n "$(docker ps -aq </dev/null 2>/dev/null)" ]; then
+  echo 'containers of an earlier job are still there' >&2
+  exit 1
+fi
+/opt/orchard/jit-clean.sh </dev/null
 if ! IFS= read -r -t 60 config || [ -z "$config" ]; then
   echo 'no JIT configuration on stdin' >&2
   exit 1
