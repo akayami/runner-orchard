@@ -1,6 +1,8 @@
 #!/bin/bash
 # Test ci/jit-clean.sh. Needs only bash and git; works in a temporary folder:
 #   bash linux/test_jit_clean.sh
+# Conditions are passed as strings and evaluated by check.
+# shellcheck disable=SC2016,SC2034
 set -u
 clean=$(cd "$(dirname "$0")" && pwd)/ci/jit-clean.sh
 dir=$(mktemp -d); trap 'chmod -R u+rwx "$dir"; rm -rf "$dir"' EXIT
