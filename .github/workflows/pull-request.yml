@@ -60,6 +60,8 @@ jobs:
           helm template orchard charts/runner-orchard -f "$RUNNER_TEMP/values.json" > /dev/null
       - name: Host lock
         run: bash linux/test_host_lock.sh
+      - name: Empty work folder
+        run: bash linux/test_jit_clean.sh
       - name: Console script syntax
         run: node --check internal/console/web/app.js
       - name: GNOME indicator
