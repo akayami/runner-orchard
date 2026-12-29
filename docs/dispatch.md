@@ -139,6 +139,13 @@ Second check: the usage report's minutes of today and yesterday (UTC) are compar
 with the jobs the watch knows. More than 2 unexplained minutes are reported as the
 workflow `(usage report)`.
 
+Jobs that nobody will take: every minute the watch also looks at the repositories
+that are not served, such as public ones. A job there that asks for labels of our
+slots and has waited 10 minutes is shown as a problem in the Dispatch view, as
+`unserved` in the status, and as `orchard_unserved_job_since_seconds{repository,ci_job,url}`
+(the oldest one of each repository). It only warns: correct `runs-on`, or serve the
+repository.
+
 It appears in the status (`watch`), in the Dispatch view, and in the metrics:
 `orchard_stray_workflow_first_seconds{repository,workflow,ci_job,url}` and
 `orchard_watch_last_ok_seconds`, the time when both checks last ran without a

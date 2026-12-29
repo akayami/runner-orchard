@@ -111,8 +111,12 @@ func TestViewQueueAndSwappedJobs(t *testing.T) {
 	r := newRig(t)
 	r.online(free("one"), free("two"))
 	r.queue(1, 2, 3, 4)
+	r.github.set(func() { r.github.queue[2].Title = "change 3" })
 	r.poll()
 	v, body := r.view()
+	if len(v.QueuedJobs) == 0 || v.QueuedJobs[0].Title != "change 3" {
+		t.Fatal("title of a waiting job", body)
+	}
 	// Jobs 1 and 2 have runners on their way; 3 and 4 wait (the pod tier is delayed).
 	if len(v.QueuedJobs) != 2 || v.QueuedTotal != 2 || v.QueuedJobs[0].ID != 3 || v.QueueObserved == nil || v.QueuedJobs[0].Repository != "example/app" {
 		t.Fatalf("%s", body)
@@ -129,7 +133,7 @@ func TestViewQueueAndSwappedJobs(t *testing.T) {
 	// GitHub gave each runner the other one's job.
 	start := time.Now().Add(-time.Minute)
 	job := func(runner, id int64) fleet.RunningJob {
-		return fleet.RunningJob{RunnerID: runner, ID: id, Repository: "example/app", Name: fmt.Sprint("job ", id), URL: fmt.Sprint("https://github.com/example/app/runs/", id), Created: start.Add(-30 * time.Second), Started: start}
+		return fleet.RunningJob{RunnerID: runner, ID: id, Repository: "example/app", Name: fmt.Sprint("job ", id), Title: fmt.Sprint("change ", id), URL: fmt.Sprint("https://github.com/example/app/runs/", id), Created: start.Add(-30 * time.Second), Started: start}
 	}
 	r.github.set(func() { r.github.running = []fleet.RunningJob{job(101, 2), job(102, 1)} })
 	r.queue(3, 4)
@@ -141,6 +145,9 @@ func TestViewQueueAndSwappedJobs(t *testing.T) {
 			t.Fatal(body)
 		}
 		got[s.Name] = s.Job.Name + " " + s.Job.URL
+		if s.Job.Title != strings.Replace(s.Job.Name, "job", "change", 1) {
+			t.Fatal("title", body)
+		}
 	}
 	if got["one"] != "job 2 https://github.com/example/app/runs/2" || got["two"] != "job 1 https://github.com/example/app/runs/1" {
 		t.Fatal(got)

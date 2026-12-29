@@ -24,6 +24,9 @@ type QueuedJob struct {
 	Name   string
 	Labels []string
 	Fork   bool
+	Title  string // of the run: the commit message or the pull request
+	URL    string
+	Since  time.Time
 	// Unlisted: GitHub's lists of queued and running runs lacked its run.
 	Unlisted bool
 }
@@ -33,6 +36,7 @@ type QueuedJob struct {
 type RunningJob struct {
 	RunnerID, ID          int64
 	Repository, Name, URL string
+	Title                 string // of the run
 	Created, Started      time.Time
 	Conclusion            string // empty while it runs
 	Completed             time.Time
@@ -60,6 +64,8 @@ type Queue struct {
 	Problem  error // the newest runs could not be read; the rest is good
 }
 
+const maxTitle = 200
+
 // ErrRunnerBusy is returned when GitHub refuses to delete a runner with a job.
 var ErrRunnerBusy = errors.New("runner is busy")
 
@@ -83,12 +89,7 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 				break
 			}
 			var runs struct {
-				Runs []struct {
-					ID       int64 `json:"id"`
-					HeadRepo *struct {
-						FullName string `json:"full_name"`
-					} `json:"head_repository"`
-				} `json:"workflow_runs"`
+				Runs []Run `json:"workflow_runs"`
 			}
 			if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs?status=%s&per_page=50&page=%d", repo, status, page), &runs); err != nil {
 				return out, err
@@ -98,8 +99,7 @@ func (g *GitHub) Queue(ctx context.Context, repo string) (Queue, error) {
 					continue
 				}
 				seen[run.ID] = true
-				fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
-				if err := g.jobs(ctx, repo, run.ID, "latest", fork, &out); err != nil {
+				if err := g.jobs(ctx, repo, run, "latest", &out); err != nil {
 					return out, err
 				}
 			}
@@ -125,8 +125,7 @@ func (g *GitHub) unlisted(ctx context.Context, repo string, seen map[int64]bool,
 			continue
 		}
 		before := len(out.Jobs)
-		fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
-		if err := g.jobs(ctx, repo, run.ID, "latest", fork, out); err != nil {
+		if err := g.jobs(ctx, repo, run, "latest", out); err != nil {
 			return err
 		}
 		for i := range out.Jobs[before:] {
@@ -137,7 +136,12 @@ func (g *GitHub) unlisted(ctx context.Context, repo string, seen map[int64]bool,
 }
 
 // jobs adds the jobs of one run; filter is "latest", or "all" with earlier attempts.
-func (g *GitHub) jobs(ctx context.Context, repo string, run int64, filter string, fork bool, out *Queue) error {
+func (g *GitHub) jobs(ctx context.Context, repo string, run Run, filter string, out *Queue) error {
+	fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
+	title := run.Title
+	if r := []rune(title); len(r) > maxTitle {
+		title = string(r[:maxTitle-1]) + "…"
+	}
 	for page := 1; page <= 10; page++ {
 		var data struct {
 			Jobs []struct {
@@ -149,19 +153,19 @@ func (g *GitHub) jobs(ctx context.Context, repo string, run int64, filter string
 				JobResult
 			} `json:"jobs"`
 		}
-		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=%s&per_page=100&page=%d", repo, run, filter, page), &data); err != nil {
+		if err := g.get(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/jobs?filter=%s&per_page=100&page=%d", repo, run.ID, filter, page), &data); err != nil {
 			return err
 		}
 		for _, j := range data.Jobs {
 			switch {
 			case j.Status == "queued":
-				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels, Fork: fork})
+				out.Jobs = append(out.Jobs, QueuedJob{ID: j.ID, Name: j.Name, Labels: j.Labels, Fork: fork, Title: title, URL: j.URL, Since: j.Created})
 			case (j.Status == "in_progress" || j.Status == "completed") && j.RunnerID > 0:
 				if j.Status == "in_progress" {
 					out.Busy = append(out.Busy, j.RunnerID)
 					j.Conclusion, j.Completed = "", time.Time{}
 				}
-				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Created: j.Created, Started: j.Started, Conclusion: j.Conclusion, Completed: j.Completed})
+				out.Running = append(out.Running, RunningJob{RunnerID: j.RunnerID, ID: j.ID, Repository: repo, Name: j.Name, URL: j.URL, Title: title, Created: j.Created, Started: j.Started, Conclusion: j.Conclusion, Completed: j.Completed})
 			}
 		}
 		if len(data.Jobs) < 100 {
@@ -304,8 +308,13 @@ func (g *GitHub) RunnerJob(ctx context.Context, repo string, job, runner int64) 
 	if err != nil || !found || started.RunID <= 0 {
 		return RunningJob{}, false, err
 	}
+	// Only the title is missing when the run itself cannot be read.
+	run, found, err := g.OneRun(ctx, repo, started.RunID)
+	if err != nil || !found {
+		run = Run{ID: started.RunID}
+	}
 	var q Queue
-	if err := g.jobs(ctx, repo, started.RunID, "all", false, &q); err != nil {
+	if err := g.jobs(ctx, repo, run, "all", &q); err != nil {
 		return RunningJob{}, false, err
 	}
 	for _, j := range q.Running {

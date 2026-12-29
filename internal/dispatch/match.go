@@ -154,21 +154,32 @@ func validateSlots(h Host) error {
 // Serves reports whether the slot can run the job: every job label is among
 // the slot labels and the repository is allowed, ignoring case.
 func (s Slot) Serves(j Job) bool {
-	if len(j.Labels) == 0 {
+	if !s.hasLabels(j.Labels) {
 		return false
-	}
-	labels := make(map[string]bool, len(s.Labels))
-	for _, l := range s.Labels {
-		labels[strings.ToLower(l)] = true
-	}
-	for _, l := range j.Labels {
-		if !labels[strings.ToLower(l)] {
-			return false
-		}
 	}
 	repo := strings.ToLower(j.Repository)
 	for _, r := range s.Repositories {
 		if strings.ToLower(r) == repo || r == AllPrivate && j.Private && !j.Fork {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLabels says whether the slot has all the labels a job asks for.
+func (s Slot) hasLabels(asked []string) bool {
+	for _, l := range asked {
+		if !slices.ContainsFunc(s.Labels, func(own string) bool { return strings.EqualFold(own, l) }) {
+			return false
+		}
+	}
+	return len(asked) > 0
+}
+
+// hasLabels says whether any slot has them, whatever repositories it allows.
+func (p Plan) hasLabels(asked []string) bool {
+	for _, h := range p.Hosts {
+		if slices.ContainsFunc(h.Slots, func(s Slot) bool { return s.hasLabels(asked) }) {
 			return true
 		}
 	}

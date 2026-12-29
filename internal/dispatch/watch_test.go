@@ -389,3 +389,51 @@ func TestWatchSkippedMatrixWithoutAName(t *testing.T) {
 	w.run("example/new", "ci.yml", "push", time.Minute, onOurs("lint"), fleet.RunJob{Name: "${{ matrix.target }}"})
 	w.wantStrays("")
 }
+
+func TestWatchJobsNobodyServes(t *testing.T) {
+	w := newWatch(t)
+	job := func(name string, ago time.Duration, labels ...string) fleet.QueuedJob {
+		return fleet.QueuedJob{Name: name, URL: "https://github.com/example/open/" + name, Labels: labels, Since: w.now.Add(-ago)}
+	}
+	got := func() string {
+		w.look()
+		v, err := w.pods[1].store.watchState(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, u := range v.Unserved {
+			out = append(out, u.Repository+":"+u.Job)
+		}
+		return strings.Join(out, " ")
+	}
+	waiting := fleet.Queue{Jobs: []fleet.QueuedJob{job("young", 9*time.Minute, "build"), job("stuck", 11*time.Minute, "self-hosted", "BUILD"),
+		job("older", time.Hour, "build"), job("elsewhere", time.Hour, "ubuntu-latest"), job("mac", time.Hour, "self-hosted", "mac")}}
+	w.github.set(func() { w.github.queues = map[string]fleet.Queue{"example/open": waiting} })
+	if s := got(); s != "example/open:stuck example/open:older" {
+		t.Fatal(s)
+	}
+	resp, err := http.Get(w.urls[0] + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	text, _ := io.ReadAll(resp.Body)
+	want := fmt.Sprintf(`orchard_unserved_job_since_seconds{repository="example/open",ci_job="older",url="https://github.com/example/open/older"} %d`, w.now.Add(-time.Hour).Unix())
+	if !strings.Contains(string(text), want) || strings.Contains(string(text), `ci_job="stuck"`) {
+		t.Fatalf("not one series, for the oldest job:\n%s", text)
+	}
+	// A repository that is served has its place in the queue, not here.
+	w.github.set(func() {
+		w.github.queues = map[string]fleet.Queue{"example/open": {}, "example/new": waiting, "example/app": waiting}
+	})
+	if s := got(); s != "" {
+		t.Fatal(s)
+	}
+	// Not readable: the watch says so.
+	w.github.set(func() { w.github.queueErr = errors.New("down") })
+	got()
+	if v, _ := w.pods[1].store.watchState(t.Context()); !strings.Contains(v.Error, "example/open: down") {
+		t.Fatalf("%+v", v)
+	}
+}

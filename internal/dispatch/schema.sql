@@ -74,6 +74,7 @@ ALTER TABLE dispatches
   ADD COLUMN IF NOT EXISTS conclusion text,
   ADD COLUMN IF NOT EXISTS result_check timestamptz NOT NULL DEFAULT '-infinity',
   ADD COLUMN IF NOT EXISTS result_tries int NOT NULL DEFAULT 0;
+ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS run_title text;
 ALTER TABLE dispatches ADD COLUMN IF NOT EXISTS github_run bigint; -- the run on GitHub's machine
 -- The watch for jobs on GitHub's machines (watch.go). The runs it has seen:
 CREATE TABLE IF NOT EXISTS watched_runs (
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS watch_state (
   usage_ok timestamptz, -- the same for the usage report
   usage_problem text NOT NULL DEFAULT ''
 );
+ALTER TABLE watch_state ADD COLUMN IF NOT EXISTS unserved jsonb;
 CREATE INDEX IF NOT EXISTS dispatches_runner ON dispatches (runner_id) WHERE runner_id > 0;
 CREATE INDEX IF NOT EXISTS dispatches_result ON dispatches (result_check) WHERE run_job_id IS NOT NULL AND conclusion IS NULL;
 -- One runner on its way per job; a running one may have taken another job.

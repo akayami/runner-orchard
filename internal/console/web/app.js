@@ -39,7 +39,7 @@ const span=n=>{if(!Number.isFinite(n))return '—';n=Math.max(0,Math.round(n));r
 const between=(from,to)=>(new Date(to)-new Date(from))/1000;
 const cell=(text,label)=>{const td=el('td',text);if(label)td.dataset.label=label;return td;};
 const noRows=(body,text,columns)=>{const tr=el('tr'),td=el('td',text);td.colSpan=columns;tr.append(td);body.append(tr);};
-function jobCell(job){const td=el('td');td.append(jobLink(job.name,job.url),el('small',job.repository+(job.confirmed===false?' · job not confirmed':'')));return td;}
+function jobCell(job){const td=el('td');td.append(jobLink(job.name,job.url));if(job.title)td.append(el('small',job.title,'job-title'));td.append(el('small',job.repository+(job.confirmed===false?' · job not confirmed':'')));return td;}
 // A job no poll saw is looked up for a few minutes after its runner ended.
 const checking=(e,now)=>between(e.ended,now)<300;
 function pastJobCell(e,now){if(e.confirmed||e.state!=='done')return jobCell(e);const td=el('td',checking(e,now)?'Job not known yet':'Unknown job');td.append(el('small',e.repository+' · runner started for "'+e.name+'"'));return td;}
@@ -68,7 +68,7 @@ function machineState(h,d){const count=state=>h.slots.filter(s=>s.state===state)
 const labelNotes=d=>{const notes=new Map(Object.entries(d.label_notes||{}));return {get:label=>notes.get(label.toLowerCase())};};
 function workerCard(h,s,d){const key=cardId('worker',h.name,s.name),card=el('li',undefined,'worker worker-'+s.state),head=el('div',undefined,'card-head');card.id=key;
  head.append(el('h5',s.name),el('span',s.state,'pill slot-'+s.state));card.append(head);
- if(s.job){const e=s.job;const p=el('p',undefined,'worker-job'),link=jobLink(e.name,e.url);link.id=key+':job:'+e.id;p.append(link);card.append(p,el('small',[e.repository,s.state==='busy'&&e.started?'running '+span(between(e.started,d.now)):'',s.state==='busy'&&!e.confirmed?'job not confirmed':''].filter(Boolean).join(' · ')));}
+ if(s.job){const e=s.job;const p=el('p',undefined,'worker-job'),link=jobLink(e.name,e.url);link.id=key+':job:'+e.id;p.append(link);card.append(p);if(e.title)card.append(el('small',e.title,'job-title'));card.append(el('small',[e.repository,s.state==='busy'&&e.started?'running '+span(between(e.started,d.now)):'',s.state==='busy'&&!e.confirmed?'job not confirmed':''].filter(Boolean).join(' · ')));}
  else if(s.reason&&s.reason!=='agent not connected'&&!(h.hosted&&s.reason.startsWith(h.hosted.state+':')))card.append(el('small',s.reason,'reason'));
  const notes=labelNotes(d),labels=[...(s.labels||[])].sort((a,b)=>!notes.get(a)-!notes.get(b));
  if(labels.length){const box=el('details',undefined,'labels'),sum=el('summary');box.id=key+':labels';sum.id=key+':summary';const known=labels.filter(l=>notes.get(l));
@@ -106,7 +106,7 @@ function renderDispatch(d){const hosts=new Map(d.plan_hosts.map(h=>[h.name,h]));
  if(!d.history.length)noRows(history,'No finished jobs yet.',5);
  // A focused item that is gone hands the focus to its worker or its section.
  if(focus&&document.activeElement===document.body){const next=$(focus)||(focus.startsWith('worker:')?$(focus.split(':').slice(0,3).join(':')+':summary')||$('tiers-title'):$(focus.startsWith('history:')?'history-title':focus.startsWith('stray:')?'tiers-title':'queue-title'));if(next)next.focus({preventScroll:next.id===focus});}}
-function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);if(d.watch&&(d.watch.error||!d.watch.ok||between(d.watch.ok,d.now)>STALE_WATCH))list.push('Jobs on GitHub\'s machines: last complete look '+(d.watch.ok?span(between(d.watch.ok,d.now))+' ago':'never')+(d.watch.error?'. '+d.watch.error:''));}
+function dispatchProblems(d,error){const list=error?[error]:[];if(d){if(!d.queue_observed)list.push('The dispatcher has not read the queue yet.');else if(between(d.queue_observed,d.now)>STALE_QUEUE)list.push('Queue data is old: last read '+span(between(d.queue_observed,d.now))+' ago.');for(const [repo,text]of Object.entries(d.queue_errors||{}))list.push(repo+': '+text);for(const u of d.watch&&d.watch.unserved||[])list.push('"'+u.job+'" waits since '+when(u.since)+' in '+u.repository+', which Orchard does not serve. No runner will take it.');if(d.watch&&(d.watch.error||!d.watch.ok||between(d.watch.ok,d.now)>STALE_WATCH))list.push('Jobs on GitHub\'s machines: last complete look '+(d.watch.ok?span(between(d.watch.ok,d.now))+' ago':'never')+(d.watch.error?'. '+d.watch.error:''));}
  // Only a changed message is announced again.
  if([...$('dispatch-errors').children].map(n=>n.textContent).join('\n')!==list.join('\n'))$('dispatch-errors').replaceChildren(...list.map(t=>el('div',t,'error')));}
 let dispatchData=null;

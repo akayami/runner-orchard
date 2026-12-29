@@ -54,6 +54,7 @@ type Job struct {
 	ID         int64
 	Repository string
 	Name       string
+	Title      string // of the run
 	Labels     []string
 	Fork       bool // the code is from a fork: never on a github host
 	Private    bool // of a private repository of the organization

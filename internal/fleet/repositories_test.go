@@ -46,6 +46,9 @@ func TestRepositoryList(t *testing.T) {
 	if err := refresh(); err != nil || !reflect.DeepEqual(l.With([]string{"octo/app"}), want) {
 		t.Fatal(l.With([]string{"octo/app"}), err)
 	}
+	if got := l.Without(nil); !reflect.DeepEqual(got, []string{"octo/site"}) || len(l.Without([]string{"octo/SITE"})) != 0 {
+		t.Fatal("not served", got)
+	}
 	if !l.Private("octo/ZOO") || l.Private("octo/site") || !l.Public("Octo/site") || l.Public("octo/unknown") {
 		t.Fatal("wrong kinds")
 	}
