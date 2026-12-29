@@ -10,13 +10,15 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/akayami/runner-orchard/internal/fleet"
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 // What the status shows the console's "Dispatch" view. It holds no token hashes
 // and no claim data.
 
 type View struct {
-	Now       time.Time  `json:"now"` // database time, for ages
+	Now       time.Time  `json:"now"`     // database time, for ages
+	Version   string     `json:"version"` // of the dispatcher that answers
 	Revision  int64      `json:"revision"`
 	Tiers     []Tier     `json:"tiers"`
 	PlanHosts []ViewHost `json:"plan_hosts"`
@@ -187,7 +189,7 @@ func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map
 
 // View describes the plan's hosts and slots, the queue and the history.
 func (s *Store) View(ctx context.Context, plan Plan) (v View, err error) {
-	v = View{Revision: plan.Revision, Tiers: plan.Tiers, PlanHosts: []ViewHost{}, QueuedJobs: []ViewQueued{}, History: []Entry{}, LabelNotes: map[string]string{}}
+	v = View{Version: version.String(), Revision: plan.Revision, Tiers: plan.Tiers, PlanHosts: []ViewHost{}, QueuedJobs: []ViewQueued{}, History: []Entry{}, LabelNotes: map[string]string{}}
 	if v.Now, err = s.Now(ctx); err != nil {
 		return v, err
 	}

@@ -25,6 +25,11 @@ jobs:
       - run: go vet ./...
       - run: GOOS=windows go vet ./...
       - run: go test -race ./...
+      - name: The version before still works with the new database
+        env: {BEFORE: "${{ github.event.pull_request.base.sha }}"}
+        run: |
+          git fetch -q --depth 1 origin "$BEFORE"
+          scripts/test-way-back.sh "$BEFORE"
       - name: Cross-compile server and collectors
         run: |
           for target in linux/arm64 linux/amd64 darwin/arm64 darwin/amd64 windows/amd64; do

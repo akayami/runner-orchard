@@ -163,6 +163,58 @@ func TestWatchRerunOfOurRunIsAStray(t *testing.T) {
 	w.wantStrays("example/app/runner.yml:runner x1")
 }
 
+// One workflow may use GitHub's machines: this file, this repository, on main.
+func TestWatchAllowedWorkflow(t *testing.T) {
+	w := newWatch(t)
+	w.pods[0].config.Watch.Allowed = []string{"example/new/deploy.yml"}
+	run := func(repo, file, event, branch string) {
+		w.run(repo, file, event, 5*time.Minute, onGitHub("change"))
+		w.github.set(func() { w.github.runs[repo][0].Branch = branch })
+	}
+	run("example/new", "deploy.yml", "workflow_dispatch", "main")
+	w.wantStrays("")
+	// Its minutes are known, so the usage report finds nothing unexplained.
+	if n, err := w.pods[0].store.knownMinutes(t.Context(), "example/new", w.now.Add(-time.Hour)); err != nil || n != 2 {
+		t.Fatal(n, err)
+	}
+	// One that was cancelled before it got a machine costs nothing.
+	waits := onGitHub("change")
+	waits.RunnerID, waits.Status = 0, "queued"
+	r := w.run("example/new", "deploy.yml", "workflow_dispatch", 4*time.Minute, waits)
+	count := func() (n int) {
+		w.look()
+		_ = w.pods[0].store.pool.QueryRow(t.Context(), `SELECT count(*) FROM github_jobs`).Scan(&n)
+		return n
+	}
+	status := func(run, job string) {
+		w.github.set(func() {
+			w.github.runs["example/new"][0].Branch, w.github.runs["example/new"][0].Status = "main", run
+			w.github.runJobs[r.ID][0].Status = job
+		})
+	}
+	status("queued", "queued")
+	if n := count(); n != 2 {
+		t.Fatal(n)
+	}
+	status("completed", "completed")
+	if n := count(); n != 1 {
+		t.Fatal(n)
+	}
+	run("example/new", "deploy.yml", "workflow_dispatch", "trial")
+	w.wantStrays("example/new/deploy.yml:change x1")
+	run("example/new", "Deploy.yml", "workflow_dispatch", "main")
+	run("example/app", "deploy.yml", "workflow_dispatch", "main")
+	run("example/new", "deploy.yml", "push", "main")
+	if got := w.look(); strings.Count(got, "x1") != 4 {
+		t.Fatal(got)
+	}
+	for bad, list := range map[string][]string{"no file": {"example/new"}, "path": {"example/new/a/deploy.yml"}, "all files": {"example/new/*.yml"}, "empty": {""}} {
+		if (&Watch{Since: w.now, Allowed: list}).validate() == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+}
+
 // The dispatcher's own run is clean; started again by hand it is a stray, until
 // the next run of the dispatcher.
 func TestWatchOwnRunStartedAgain(t *testing.T) {

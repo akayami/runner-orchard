@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -411,6 +412,36 @@ func TestHostedAllowance(t *testing.T) {
 		p.config.Hosted.Disabled = true
 	}
 	if v := r.hostedState(); v.State != HostedOff {
+		t.Fatal(v)
+	}
+}
+
+// Jobs that others started on GitHub's machines count before the report has them.
+func TestHostedCountsTheJobsOfOthers(t *testing.T) {
+	r := hostedRig(t)
+	job := func(id int, ago string, minutes float64, ours bool) {
+		if _, err := r.pods[0].store.pool.Exec(t.Context(), `INSERT INTO github_jobs VALUES ($1, 'example/new', now() - $2::interval, $3, $4)`, id, ago, minutes, ours); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(usd float64) {
+		t.Helper()
+		r.spent(0, 0, 0)
+		if v := r.hostedState(); math.Abs(v.DayUSD-usd) > 0.001 || math.Abs(v.MonthUSD-usd) > 0.001 {
+			t.Fatalf("%+v, want %f", v, usd)
+		}
+	}
+	job(1, "3 hours", 30, false) // in the report by now
+	job(2, "5 minutes", 4, true) // the dispatcher counts its own ones itself
+	job(3, "7 hours", 0, false)  // its end was never seen
+	want(0)
+	job(4, "8 minutes", 5, false)
+	want(5 * hostedMinuteUSD)
+	job(5, "1 minute", 0, false) // runs
+	want(25 * hostedMinuteUSD)
+	job(6, "30 minutes", 0, false)
+	r.spent(0, 0, 0)
+	if v := r.hostedState(); v.DayUSD < 55*hostedMinuteUSD || v.DayUSD > 56.1*hostedMinuteUSD {
 		t.Fatal(v)
 	}
 }

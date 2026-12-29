@@ -204,6 +204,15 @@ func (s *Store) hostedState(ctx context.Context, q querier, host string, now tim
 	}); err != nil {
 		return v, err
 	}
+	// Jobs on GitHub's machines that others started, and which the report may lack.
+	// One without minutes still waits or runs; GitHub ends every job after 6 hours.
+	var others float64
+	if err := q.QueryRow(ctx, `SELECT coalesce(sum(ceil(CASE WHEN minutes > 0 THEN minutes ELSE greatest($3, extract(epoch FROM $1 - started) / 60) END)), 0)
+		FROM github_jobs WHERE NOT ours AND CASE WHEN minutes > 0 THEN started + minutes * interval '1 minute' > $2 ELSE started > $1::timestamptz - interval '6 hours' END`,
+		now, read.Add(-usageLag), hostedTypical).Scan(&others); err != nil {
+		return v, err
+	}
+	pending += others * hostedMinuteUSD
 	v.MonthUSD, v.DayUSD = max(v.MonthUSD+pending, ownMonth), max(v.DayUSD+pending, ownDay)
 	if now.Sub(read) > usageFresh {
 		return v, nil

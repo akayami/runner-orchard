@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -22,6 +23,33 @@ import (
 type Watch struct {
 	// Since: earlier runs are ignored, and so are the minutes of earlier days.
 	Since time.Time `json:"since"`
+	// Allowed workflows may use GitHub's machines on purpose: "owner/repository/file.yml".
+	// Only runs started by hand or by another workflow, on the branch main. Their
+	// minutes count like all others.
+	Allowed []string `json:"allowed,omitempty"`
+}
+
+func (w *Watch) validate() error {
+	if w.Since.IsZero() {
+		return fmt.Errorf("github_machines_watch needs since")
+	}
+	for _, a := range w.Allowed {
+		repo, file := path.Split(a)
+		if repo = strings.TrimSuffix(repo, "/"); !fleet.ValidScope("repos/"+repo) || !workflowRe.MatchString(file) {
+			return fmt.Errorf("github_machines_watch: allowed needs owner/repository/file.yml")
+		}
+	}
+	return nil
+}
+
+// allows says whether this run may use GitHub's machines. The branch matters: on
+// another one the file may say anything.
+func (w *Watch) allows(repo string, r fleet.Run) bool {
+	return r.Event == "workflow_dispatch" && r.Branch == "main" &&
+		slices.ContainsFunc(w.Allowed, func(a string) bool {
+			in, file := path.Split(a)
+			return file == r.Workflow() && strings.EqualFold(in, repo+"/")
+		})
 }
 
 const (
@@ -349,6 +377,7 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 		if err != nil {
 			return err
 		}
+		allowed := s.watch != nil && s.watch.allows(repo, r)
 		var stray *Stray
 		unproven := []string{} // skipped jobs show no labels
 		for _, j := range jobs {
@@ -363,12 +392,18 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 				at = j.Created
 			}
 			own := ours && j.Attempt == 1
-			if _, err := tx.Exec(ctx, `INSERT INTO github_jobs (job_id, repository, started, minutes, ours) VALUES ($1, $2, $3, $4, $5)
-				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes`, j.ID, repo, at, j.Minutes(), own); err != nil {
+			// Allowed ones are not "ours": hostedState must count them.
+			if j.Status == "completed" && j.Minutes() == 0 { // it never got a machine
+				_, err = tx.Exec(ctx, `DELETE FROM github_jobs WHERE job_id = $1`, j.ID)
+			} else {
+				_, err = tx.Exec(ctx, `INSERT INTO github_jobs (job_id, repository, started, minutes, ours) VALUES ($1, $2, $3, $4, $5)
+				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes`, j.ID, repo, at, j.Minutes(), own)
+			}
+			if err != nil {
 				return err
 			}
 			// Of any attempt: starting a run again does not correct its workflow.
-			if !own && stray == nil {
+			if !own && !allowed && stray == nil {
 				stray = &Stray{Repository: repo, Workflow: r.Workflow(), Event: r.Event, Job: j.Name,
 					Machine: strings.Join(j.Labels, ", "), URL: j.URL, First: at}
 			}
