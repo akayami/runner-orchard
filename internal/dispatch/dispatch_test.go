@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/akayami/runner-orchard/internal/fleet"
+	"github.com/akayami/runner-orchard/internal/version"
 )
 
 var testDatabase string // "" when there is no local PostgreSQL
@@ -849,6 +850,9 @@ func TestPrivateRepositories(t *testing.T) {
 	r.poll()
 	r.want("1:fast/one:reserved")
 	view, err := r.pods[0].store.View(t.Context(), plan)
+	if view.Version != version.String() {
+		t.Fatal(view.Version)
+	}
 	if err != nil || len(view.QueueErrors) != 0 {
 		t.Fatal(view.QueueErrors, err)
 	}

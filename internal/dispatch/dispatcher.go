@@ -101,8 +101,10 @@ func (c *Config) Validate() error {
 	if err := c.Plan.Validate(); err != nil {
 		return err
 	}
-	if c.Watch != nil && c.Watch.Since.IsZero() {
-		return fmt.Errorf("github_machines_watch needs since")
+	if c.Watch != nil {
+		if err := c.Watch.validate(); err != nil {
+			return err
+		}
 	}
 	for _, h := range c.Plan.Hosts {
 		for _, s := range h.Slots {

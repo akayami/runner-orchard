@@ -23,6 +23,7 @@ type Run struct {
 	Conclusion string    `json:"conclusion"`
 	URL        string    `json:"html_url"`
 	Created    time.Time `json:"run_started_at"` // of this attempt
+	Branch     string    `json:"head_branch"`
 	HeadRepo   *struct {
 		FullName string `json:"full_name"`
 	} `json:"head_repository"`

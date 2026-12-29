@@ -12,6 +12,15 @@ deployed; the console works without them.
 The dispatcher is a separate Deployment. The console keeps telemetry and
 enrollments in memory, so it stays at one replica.
 
+## Going back to an older version
+
+The database only grows: new tables, new columns with a default or without one, never
+a rename, a removal or a stricter rule. So the version before works with the newer
+database; `scripts/test-way-back.sh <older ref>` runs its tests that way (on an empty
+database), and every pull request does so. Settings are different: a version does not
+start with a setting it does not know. Add a new setting only after the version that
+knows it is live, and take it out before, or together with, going back.
+
 ## Plan: hosts and tiers
 
 The plan is JSON: `hosts` (slots with labels, runner group, allowed
@@ -116,7 +125,9 @@ The limits compare with the list price of the free minutes used this month and
 today, not with money spent. Public repositories are left out: their minutes are
 free and do not come out of the organization's free minutes. While the list of
 repositories is unknown, every minute counts. As soon as GitHub bills any minute of
-the month, the host is used up whatever the limits say. The status shows the use of each
+the month, the host is used up whatever the limits say. Jobs on GitHub's machines that
+the dispatcher did not start are added as soon as the watch sees them; one that still
+runs counts as 20 minutes or more. The status shows the use of each
 repository, and what GitHub really billed for minutes (storage is not included).
 
 ## Watch for jobs that bypass the dispatcher
@@ -128,6 +139,11 @@ dispatcher started it: the run must be the first attempt of the `github_hosted`
 workflow, and its title (`run-name`) must contain the runner name of a dispatch of
 that repository that no other run has used. Nothing is cancelled. Public
 repositories and runs before `since` are left out.
+
+`allowed` lists workflows that may use GitHub's machines on purpose, each as
+`owner/repository/file.yml`. It holds for that file on the branch `main` when the run
+was started by hand or by another workflow (`workflow_dispatch`); every other run is
+reported. Their minutes count in the limits like all others.
 
 A report names repository, workflow, job, labels, link and time. It stays until a
 later run of the same workflow and event has no such job (a skipped job proves
