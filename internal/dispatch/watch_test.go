@@ -407,6 +407,29 @@ func TestWatchJobsNobodyServes(t *testing.T) {
 		}
 		return strings.Join(out, " ")
 	}
+	metrics := func() string {
+		resp, err := http.Get(w.urls[0] + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		text, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	// Without such a job there is one series with 0, and only that one.
+	const none = "\norchard_unserved_job_since_seconds 0\n"
+	wantNone := func() {
+		if text := metrics(); !strings.Contains(text, none) || strings.Contains(text, "orchard_unserved_job_since_seconds{") {
+			t.Fatalf("not one series with 0:\n%s", text)
+		}
+	}
+	if s := got(); s != "" {
+		t.Fatal(s)
+	}
+	wantNone()
 	waiting := fleet.Queue{Jobs: []fleet.QueuedJob{job("young", 9*time.Minute, "build"), job("stuck", 11*time.Minute, "self-hosted", "BUILD"),
 		job("older", time.Hour, "build"), job("elsewhere", time.Hour, "ubuntu-latest"), job("mac", time.Hour, "self-hosted", "mac"),
 		{Name: "no date", Labels: []string{"build"}}}, Complete: true}
@@ -414,14 +437,9 @@ func TestWatchJobsNobodyServes(t *testing.T) {
 	if s := got(); s != "example/open:stuck example/open:older" {
 		t.Fatal(s)
 	}
-	resp, err := http.Get(w.urls[0] + "/metrics")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	text, _ := io.ReadAll(resp.Body)
+	text := metrics()
 	want := fmt.Sprintf(`orchard_unserved_job_since_seconds{repository="example/open",ci_job="older",url="https://github.com/example/open/older"} %d`, w.now.Add(-time.Hour).Unix())
-	if !strings.Contains(string(text), want) || strings.Contains(string(text), `ci_job="stuck"`) {
+	if !strings.Contains(text, want) || strings.Contains(text, `ci_job="stuck"`) || strings.Contains(text, none) {
 		t.Fatalf("not one series, for the oldest job:\n%s", text)
 	}
 	// A repository that is served has its place in the queue, not here.
@@ -431,6 +449,7 @@ func TestWatchJobsNobodyServes(t *testing.T) {
 	if s := got(); s != "" {
 		t.Fatal(s)
 	}
+	wantNone()
 	// Not readable, or not all of it: the watch says so and keeps what it knew.
 	w.github.set(func() { w.github.queues["example/open"] = waiting })
 	got()

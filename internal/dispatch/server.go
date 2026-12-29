@@ -269,6 +269,10 @@ func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "orchard_unserved_job_since_seconds{repository=\"%s\",ci_job=\"%s\",url=\"%s\"} %d\n",
 				label.Replace(u.Repository), label.Replace(u.Job), label.Replace(u.URL), u.Since.Unix())
 		}
+		// Always there while the watch is on: no series means a fault, 0 means no such job.
+		if len(oldest) == 0 {
+			fmt.Fprintln(w, "orchard_unserved_job_since_seconds 0")
+		}
 		// One series for each repository and workflow; list is newest first.
 		first := map[string]Stray{}
 		for _, s := range watch.Strays {
