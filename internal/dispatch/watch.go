@@ -64,7 +64,7 @@ type WatchState struct {
 	Unserved []Unserved `json:"unserved"`
 }
 
-// Unserved is a job that no runner will ever take.
+// Unserved is a job that waits for labels of ours where we take no jobs.
 type Unserved struct {
 	Repository string    `json:"repository"`
 	Job        string    `json:"job"`
@@ -119,15 +119,33 @@ func (d *Dispatcher) unserved(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	last, err := d.store.watchState(ctx)
+	if err != nil {
+		return err
+	}
 	var errs error
 	list := []Unserved{}
 	for _, repo := range d.repos.Without(d.config.Repositories) {
-		q, err := d.github.Queue(ctx, repo)
-		if err = errors.Join(err, q.Problem); err != nil {
+		var q fleet.Queue
+		err := errors.New("too few requests left")
+		if n := d.github.Remaining(); n < 0 || n >= 1000 {
+			q, err = d.github.Queue(ctx, repo)
+			err = errors.Join(err, q.Problem)
+		}
+		if err == nil && !q.Complete {
+			err = errors.New("more runs than one pass reads")
+		}
+		if err != nil { // what was known before may still be so
 			errs = errors.Join(errs, fmt.Errorf("%s: %w", repo, err))
+			for _, u := range last.Unserved {
+				if u.Repository == repo {
+					list = append(list, u)
+				}
+			}
+			continue
 		}
 		for _, j := range q.Jobs {
-			if now.Sub(j.Since) >= unservedAfter && plan.hasLabels(j.Labels) {
+			if !j.Since.IsZero() && now.Sub(j.Since) >= unservedAfter && plan.hasLabels(j.Labels) {
 				list = append(list, Unserved{Repository: repo, Job: j.Name, URL: j.URL, Since: j.Since})
 			}
 		}

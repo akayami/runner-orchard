@@ -408,7 +408,8 @@ func TestWatchJobsNobodyServes(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 	waiting := fleet.Queue{Jobs: []fleet.QueuedJob{job("young", 9*time.Minute, "build"), job("stuck", 11*time.Minute, "self-hosted", "BUILD"),
-		job("older", time.Hour, "build"), job("elsewhere", time.Hour, "ubuntu-latest"), job("mac", time.Hour, "self-hosted", "mac")}}
+		job("older", time.Hour, "build"), job("elsewhere", time.Hour, "ubuntu-latest"), job("mac", time.Hour, "self-hosted", "mac"),
+		{Name: "no date", Labels: []string{"build"}}}, Complete: true}
 	w.github.set(func() { w.github.queues = map[string]fleet.Queue{"example/open": waiting} })
 	if s := got(); s != "example/open:stuck example/open:older" {
 		t.Fatal(s)
@@ -425,15 +426,24 @@ func TestWatchJobsNobodyServes(t *testing.T) {
 	}
 	// A repository that is served has its place in the queue, not here.
 	w.github.set(func() {
-		w.github.queues = map[string]fleet.Queue{"example/open": {}, "example/new": waiting, "example/app": waiting}
+		w.github.queues = map[string]fleet.Queue{"example/open": {Complete: true}, "example/new": waiting, "example/app": waiting}
 	})
 	if s := got(); s != "" {
 		t.Fatal(s)
 	}
-	// Not readable: the watch says so.
-	w.github.set(func() { w.github.queueErr = errors.New("down") })
+	// Not readable, or not all of it: the watch says so and keeps what it knew.
+	w.github.set(func() { w.github.queues["example/open"] = waiting })
 	got()
-	if v, _ := w.pods[1].store.watchState(t.Context()); !strings.Contains(v.Error, "example/open: down") {
-		t.Fatalf("%+v", v)
+	for problem, set := range map[string]func(){
+		"down":                          func() { w.github.queueErr, w.github.queues["example/open"] = errors.New("down"), fleet.Queue{} },
+		"more runs than one pass reads": func() { w.github.queueErr, w.github.queues["example/open"] = nil, fleet.Queue{} },
+	} {
+		w.github.set(set)
+		if s := got(); s != "example/open:stuck example/open:older" {
+			t.Fatal(problem, s)
+		}
+		if v, _ := w.pods[1].store.watchState(t.Context()); !strings.Contains(v.Error, "example/open: "+problem) {
+			t.Fatalf("%+v", v)
+		}
 	}
 }

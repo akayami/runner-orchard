@@ -135,13 +135,17 @@ func (g *GitHub) unlisted(ctx context.Context, repo string, seen map[int64]bool,
 	return nil
 }
 
+func shortTitle(s string) string {
+	if r := []rune(s); len(r) > maxTitle {
+		return string(r[:maxTitle-1]) + "…"
+	}
+	return s
+}
+
 // jobs adds the jobs of one run; filter is "latest", or "all" with earlier attempts.
 func (g *GitHub) jobs(ctx context.Context, repo string, run Run, filter string, out *Queue) error {
 	fork := run.HeadRepo == nil || !strings.EqualFold(run.HeadRepo.FullName, repo)
-	title := run.Title
-	if r := []rune(title); len(r) > maxTitle {
-		title = string(r[:maxTitle-1]) + "…"
-	}
+	title := shortTitle(run.Title)
 	for page := 1; page <= 10; page++ {
 		var data struct {
 			Jobs []struct {
@@ -308,17 +312,16 @@ func (g *GitHub) RunnerJob(ctx context.Context, repo string, job, runner int64) 
 	if err != nil || !found || started.RunID <= 0 {
 		return RunningJob{}, false, err
 	}
-	// Only the title is missing when the run itself cannot be read.
-	run, found, err := g.OneRun(ctx, repo, started.RunID)
-	if err != nil || !found {
-		run = Run{ID: started.RunID}
-	}
 	var q Queue
-	if err := g.jobs(ctx, repo, run, "all", &q); err != nil {
+	if err := g.jobs(ctx, repo, Run{ID: started.RunID}, "all", &q); err != nil {
 		return RunningJob{}, false, err
 	}
 	for _, j := range q.Running {
 		if j.RunnerID == runner {
+			// Only the title is missing when the run itself cannot be read.
+			if run, found, err := g.OneRun(ctx, repo, started.RunID); err == nil && found {
+				j.Title = shortTitle(run.Title)
+			}
 			return j, true, nil
 		}
 	}
