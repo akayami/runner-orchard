@@ -65,18 +65,20 @@ func withPostgres(m *testing.M) int {
 
 // fakeGitHub is one organization: queued jobs, registered and busy runners.
 type fakeGitHub struct {
-	mu      sync.Mutex
-	next    int64
-	queue   []fleet.QueuedJob
-	names   map[int64]string
-	busy    map[int64]bool
-	labels  map[string][]string
-	jitErr  error
-	partial bool
-	running []fleet.RunningJob
-	results map[int64]fleet.JobResult // by job id; missing means GitHub has no such job
-	jobErr  error
-	reads   int // calls of Job
+	mu       sync.Mutex
+	next     int64
+	queue    []fleet.QueuedJob
+	names    map[int64]string
+	busy     map[int64]bool
+	labels   map[string][]string
+	queues   map[string]fleet.Queue // of single repositories, instead of queue
+	queueErr error
+	jitErr   error
+	partial  bool
+	running  []fleet.RunningJob
+	results  map[int64]fleet.JobResult // by job id; missing means GitHub has no such job
+	jobErr   error
+	reads    int // calls of Job
 	// GitHub's machines
 	started    []map[string]string
 	startErr   error
@@ -101,9 +103,12 @@ func newFake() *fakeGitHub {
 	return &fakeGitHub{next: 100, names: map[int64]string{}, busy: map[int64]bool{}, labels: map[string][]string{}}
 }
 func (g *fakeGitHub) set(f func()) { g.mu.Lock(); defer g.mu.Unlock(); f() }
-func (g *fakeGitHub) Queue(context.Context, string) (fleet.Queue, error) {
+func (g *fakeGitHub) Queue(_ context.Context, repo string) (fleet.Queue, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if q, there := g.queues[repo]; there {
+		return q, g.queueErr
+	}
 	q := fleet.Queue{Jobs: slices.Clone(g.queue), Running: slices.Clone(g.running), Complete: !g.partial}
 	for id, busy := range g.busy {
 		if busy {

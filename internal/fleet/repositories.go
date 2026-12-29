@@ -3,6 +3,7 @@ package fleet
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ type RepositoryList struct {
 	next  time.Time
 	kinds map[string]string // lower case name -> visibility
 	names []string          // private ones in use, sorted
+	other []string          // the rest in use, sorted
 	err   error             // of the last reading
 }
 
@@ -71,14 +73,19 @@ func (l *RepositoryList) Refresh(ctx context.Context) error {
 		return err
 	}
 	l.next = time.Now().Add(repositoriesEvery)
-	l.kinds, l.names = map[string]string{}, nil
+	l.kinds, l.names, l.other = map[string]string{}, nil, nil
 	for _, r := range list {
 		l.kinds[strings.ToLower(r.Name)] = r.Visibility
-		if r.Visibility == "private" && !r.Archived {
+		switch {
+		case r.Archived:
+		case r.Visibility == "private":
 			l.names = append(l.names, r.Name)
+		default:
+			l.other = append(l.other, r.Name)
 		}
 	}
 	sort.Strings(l.names)
+	sort.Strings(l.other)
 	return nil
 }
 
@@ -94,6 +101,15 @@ func (l *RepositoryList) With(repos []string) []string {
 		}
 	}
 	return out
+}
+
+// Without returns the repositories in use that With leaves out.
+func (l *RepositoryList) Without(repos []string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(l.other), func(name string) bool {
+		return slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, name) })
+	})
 }
 
 // Known says whether the list was ever read.

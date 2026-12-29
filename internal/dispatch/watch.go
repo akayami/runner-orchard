@@ -33,7 +33,9 @@ const (
 	watchRuns   = 150 // runs whose jobs one pass reads at most
 	// Minutes that the usage report may have more than the jobs we know.
 	watchTolerance = 2
-	usageWorkflow  = "(usage report)"
+	// A job waits so long before it is reported as not served.
+	unservedAfter = 10 * time.Minute
+	usageWorkflow = "(usage report)"
 )
 
 // Stray is a workflow with jobs on GitHub's machines.
@@ -58,6 +60,16 @@ type WatchState struct {
 	// Strays stay until a later run of the workflow has no such job, or the
 	// workflow is deleted or disabled.
 	Strays []Stray `json:"strays"`
+	// Jobs that wait for our runners in repositories that are not served.
+	Unserved []Unserved `json:"unserved"`
+}
+
+// Unserved is a job that waits for labels of ours where we take no jobs.
+type Unserved struct {
+	Repository string    `json:"repository"`
+	Job        string    `json:"job"`
+	URL        string    `json:"url"`
+	Since      time.Time `json:"since"`
 }
 
 func (d *Dispatcher) watch(ctx context.Context) error {
@@ -91,6 +103,7 @@ func (d *Dispatcher) watch(ctx context.Context) error {
 		note(repo, d.watchRepository(ctx, repo, now, &left))
 	}
 	note("workflows", d.corrected(ctx, repos, now))
+	note("repositories not served", d.unserved(ctx, now))
 	if left < 0 {
 		problems = append(problems, "more runs than one pass reads")
 	}
@@ -98,6 +111,46 @@ func (d *Dispatcher) watch(ctx context.Context) error {
 		log.Printf("watch: %s", strings.Join(problems, "; "))
 	}
 	return d.store.watched(ctx, strings.Join(problems, "; "), false, now)
+}
+
+// unserved looks for waiting jobs with our labels where nobody will take them.
+func (d *Dispatcher) unserved(ctx context.Context, now time.Time) error {
+	plan, err := d.store.Plan(ctx, d.config.Plan.Name)
+	if err != nil {
+		return err
+	}
+	last, err := d.store.watchState(ctx)
+	if err != nil {
+		return err
+	}
+	var errs error
+	list := []Unserved{}
+	for _, repo := range d.repos.Without(d.config.Repositories) {
+		var q fleet.Queue
+		err := errors.New("too few requests left")
+		if n := d.github.Remaining(); n < 0 || n >= 1000 {
+			q, err = d.github.Queue(ctx, repo)
+			err = errors.Join(err, q.Problem)
+		}
+		if err == nil && !q.Complete {
+			err = errors.New("more runs than one pass reads")
+		}
+		if err != nil { // what was known before may still be so
+			errs = errors.Join(errs, fmt.Errorf("%s: %w", repo, err))
+			for _, u := range last.Unserved {
+				if u.Repository == repo {
+					list = append(list, u)
+				}
+			}
+			continue
+		}
+		for _, j := range q.Jobs {
+			if !j.Since.IsZero() && now.Sub(j.Since) >= unservedAfter && plan.hasLabels(j.Labels) {
+				list = append(list, Unserved{Repository: repo, Job: j.Name, URL: j.URL, Since: j.Since})
+			}
+		}
+	}
+	return errors.Join(errs, d.store.saveUnserved(ctx, list))
 }
 
 // watchRepository reads the jobs of every run that is new or was not over at the
@@ -397,14 +450,19 @@ func (s *Store) watched(ctx context.Context, problem string, usage bool, at time
 	return err
 }
 
+func (s *Store) saveUnserved(ctx context.Context, list []Unserved) error {
+	_, err := s.pool.Exec(ctx, `INSERT INTO watch_state (one, unserved) VALUES (true, $1) ON CONFLICT (one) DO UPDATE SET unserved = excluded.unserved`, list)
+	return err
+}
+
 // watchState is nil when the watch is off. OK is the older of the two checks.
 func (s *Store) watchState(ctx context.Context) (*WatchState, error) {
 	if s.watch == nil {
 		return nil, nil
 	}
-	v := &WatchState{Since: s.watch.Since}
+	v := &WatchState{Since: s.watch.Since, Unserved: []Unserved{}}
 	err := s.pool.QueryRow(ctx, `SELECT CASE WHEN ok IS NOT NULL AND usage_ok IS NOT NULL THEN least(ok, usage_ok) END,
-		concat_ws('; ', nullif(problem, ''), nullif(usage_problem, '')) FROM watch_state`).Scan(&v.OK, &v.Error)
+		concat_ws('; ', nullif(problem, ''), nullif(usage_problem, '')), coalesce(unserved, '[]') FROM watch_state`).Scan(&v.OK, &v.Error, &v.Unserved)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}

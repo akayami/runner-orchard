@@ -285,7 +285,7 @@ func (d *Dispatcher) Poll(ctx context.Context) error {
 					log.Printf("job %d (%s): missing in GitHub's lists, found among the newest runs", j.ID, repo)
 				}
 			}
-			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Labels: j.Labels, Fork: j.Fork, Private: d.config.PrivateRepositories && d.repos.Private(repo)}
+			job := Job{ID: j.ID, Repository: repo, Name: j.Name, Title: j.Title, Labels: j.Labels, Fork: j.Fork, Private: d.config.PrivateRepositories && d.repos.Private(repo)}
 			if plan.serves(job) {
 				jobs = append(jobs, job)
 			}

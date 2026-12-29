@@ -75,6 +75,8 @@ func TestRunnerJob(t *testing.T) {
 		switch r.URL.Path {
 		case "/repos/octo/app/actions/jobs/104":
 			w.Write([]byte(`{"id":104,"run_id":11,"status":"completed"}`))
+		case "/repos/octo/app/actions/runs/11":
+			w.Write([]byte(`{"id":11,"display_title":"A change"}`))
 		case "/repos/octo/app/actions/runs/11/jobs":
 			if r.URL.Query().Get("filter") != "all" { // the runner may have served an earlier attempt
 				t.Error("filter")
@@ -85,7 +87,7 @@ func TestRunnerJob(t *testing.T) {
 		}
 	}))
 	// Runner 9 was started for job 104 and got job 105.
-	if j, found, err := g.RunnerJob(context.Background(), "octo/app", 104, 9); err != nil || !found || j.ID != 105 || j.Name != "job 105" || j.Repository != "octo/app" {
+	if j, found, err := g.RunnerJob(context.Background(), "octo/app", 104, 9); err != nil || !found || j.ID != 105 || j.Name != "job 105" || j.Title != "A change" || j.Repository != "octo/app" {
 		t.Fatal(j, found, err)
 	}
 	for _, c := range [][2]int64{{104, 10}, {999, 9}} {
@@ -547,14 +549,14 @@ func TestQueueRunMissingInTheLists(t *testing.T) {
 	newest := `{"workflow_runs":[
 		{"id":14,"status":"completed","head_repository":{"full_name":"octo/app"}},
 		{"id":13,"status":"queued","head_repository":{"full_name":"octo/other"}},
-		{"id":12,"status":"queued","head_repository":{"full_name":"octo/app"}},
+		{"id":12,"status":"queued","display_title":"Fix it","head_repository":{"full_name":"octo/app"}},
 		{"id":11,"status":"in_progress","head_repository":{"full_name":"octo/app"}}]}`
 	asked := map[string]int{}
 	g := queueForTest(t, newest, func(w http.ResponseWriter, r *http.Request) {
 		asked[r.URL.Path]++
 		switch {
 		case r.URL.Query().Get("status") == "in_progress":
-			w.Write([]byte(`{"workflow_runs":[{"id":11,"head_repository":{"full_name":"octo/app"}}]}`))
+			w.Write([]byte(`{"workflow_runs":[{"id":11,"display_title":"` + strings.Repeat("ż", 300) + `","head_repository":{"full_name":"octo/app"}}]}`))
 		case r.URL.Query().Get("status") == "queued":
 			w.Write([]byte(runsBody()))
 		case strings.HasSuffix(r.URL.Path, "/runs/11/jobs"):
@@ -577,6 +579,9 @@ func TestQueueRunMissingInTheLists(t *testing.T) {
 	}
 	if len(q.Jobs) != 3 || got[101].Unlisted || !got[102].Unlisted || got[102].Fork || !got[104].Fork {
 		t.Fatalf("jobs %+v", q.Jobs)
+	}
+	if got[102].Title != "Fix it" || q.Running[0].Title != "Fix it" || got[101].Title != strings.Repeat("ż", 199)+"…" {
+		t.Fatalf("titles %q %q", got[102].Title, got[101].Title)
 	}
 	if len(q.Busy) != 1 || q.Busy[0] != 7 {
 		t.Fatalf("busy %v", q.Busy)

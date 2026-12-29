@@ -63,6 +63,7 @@ type ViewQueued struct {
 	ID         int64     `json:"id"`
 	Repository string    `json:"repository"`
 	Name       string    `json:"name"`
+	Title      string    `json:"title,omitempty"`
 	Labels     []string  `json:"labels"`
 	Since      time.Time `json:"since"`
 	Fork       bool      `json:"fork,omitempty"`
@@ -76,6 +77,7 @@ type Entry struct {
 	ID         int64      `json:"id"`
 	Repository string     `json:"repository"`
 	Name       string     `json:"name"`
+	Title      string     `json:"title,omitempty"` // of the run; needs Confirmed
 	URL        string     `json:"url,omitempty"`
 	Host       string     `json:"host"`
 	Slot       string     `json:"slot"`
@@ -92,7 +94,7 @@ type Entry struct {
 const maxQueued = 100
 
 func (s *Store) entries(ctx context.Context, where string) ([]Entry, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, coalesce(run_repository, repository), coalesce(run_job_name, job_name), coalesce(run_url, ''),
+	rows, err := s.pool.Query(ctx, `SELECT id, coalesce(run_repository, repository), coalesce(run_job_name, job_name), coalesce(run_title, ''), coalesce(run_url, ''),
 		host, slot, state, reason, coalesce(conclusion, ''), run_job_id IS NOT NULL,
 		extract(epoch FROM coalesce(run_started_at, running_at) - coalesce(run_queued_at,
 			CASE WHEN run_job_id IS NULL THEN (SELECT first_seen FROM jobs WHERE jobs.job_id = d.job_id) END))::float8,
@@ -123,9 +125,9 @@ func (s *Store) Ran(ctx context.Context, jobs []fleet.RunningJob) error {
 	}
 	for _, j := range jobs {
 		if _, err := s.pool.Exec(ctx, `UPDATE dispatches SET run_job_id = $2, run_repository = $3, run_job_name = $4, run_url = $5, run_queued_at = $6, run_started_at = $7,
-			conclusion = nullif($8, ''), run_completed_at = $9
+			conclusion = nullif($8, ''), run_completed_at = $9, run_title = nullif($10, '')
 			WHERE runner_id = $1 AND runner_id > 0 AND (run_job_id IS DISTINCT FROM $2 OR coalesce(conclusion, '') = '' AND $8 <> '')`,
-			j.RunnerID, j.ID, j.Repository, j.Name, j.URL, at(j.Created), at(j.Started), j.Conclusion, at(j.Completed)); err != nil {
+			j.RunnerID, j.ID, j.Repository, j.Name, j.URL, at(j.Created), at(j.Started), j.Conclusion, at(j.Completed), j.Title); err != nil {
 			return err
 		}
 	}
@@ -172,7 +174,7 @@ func (s *Store) SetResult(ctx context.Context, id int64, j fleet.JobResult) erro
 func (s *Store) SaveQueue(ctx context.Context, plan string, jobs []Job, errs map[string]string, observed time.Time) error {
 	list := make([]ViewQueued, len(jobs))
 	for i, j := range jobs {
-		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Labels: j.Labels, Since: j.FirstSeen, Fork: j.Fork, Private: j.Private}
+		list[i] = ViewQueued{ID: j.ID, Repository: j.Repository, Name: j.Name, Title: j.Title, Labels: j.Labels, Since: j.FirstSeen, Fork: j.Fork, Private: j.Private}
 	}
 	slices.SortStableFunc(list, func(a, b ViewQueued) int { return a.Since.Compare(b.Since) })
 	total := len(list)
