@@ -74,4 +74,11 @@ mkdir -p "$work/locked/in"; touch "$work/locked/in/file"; chmod 500 "$work/locke
 check "no runner when the folder cannot be emptied" '[ $rc != 0 ] && [ ! -e "$dir/ran" ]'
 chmod -R u+rwx "$work"; echo abc123 >"$dir/containers"; start
 check "no runner while a container of an earlier job is there" '[ $rc != 0 ] && [ ! -e "$dir/ran" ]'
+# A slot without a Docker sidecar: no Docker answers, and nobody waits for it.
+printf '#!/bin/sh\necho x >>"%s/asked"\nexit 1\n' "$dir" >"$dir/bin/docker"; mkdir -p "$work/old"
+export ORCHARD_NO_DOCKER=1; SECONDS=0; start; took=$SECONDS
+check "without Docker the runner starts at once, in an empty folder" '[ $rc = 0 ] && [ "$(cat "$dir/ran")" = "config-1 0" ] && [ "$took" -lt 10 ] && [ ! -e "$dir/asked" ]'
+mkdir -p "$work/locked/in"; touch "$work/locked/in/file"; chmod 500 "$work/locked/in"; start
+check "without Docker too, no runner when the folder cannot be emptied" '[ $rc != 0 ] && [ ! -e "$dir/ran" ]'
+chmod -R u+rwx "$work"
 exit "$failed"

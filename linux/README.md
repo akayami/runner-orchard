@@ -127,6 +127,12 @@ later).
    dispatcher's certificate, put the CA certificate on the host and set
    `SSL_CERT_FILE` in the unit; the system's trust store stays unchanged.
 
+A slot can be another service of its own, for example an emulator with its own image,
+`devices: ["/dev/kvm:/dev/kvm"]` and no Docker sidecar. Give it the `x-jit` settings of
+`compose.jit.yaml` and `ORCHARD_NO_DOCKER: "1"`, so that the start does not wait for a
+Docker daemon, name it in `agent.json`, and add it to the plan last. On a small host, mark
+the slot `exclusive` in the plan (`docs/dispatch.md`).
+
 `gate_file` is optional: JSON `{"time": <unix seconds>, "drain": false}` that
 your own gate rewrites every 2 s. When it is older than 10 s, unreadable or
 draining, the host takes no new jobs; running jobs finish. Do not put it in
