@@ -137,7 +137,8 @@ looks every minute at the newest runs of every private repository, also runs tha
 took only seconds, and follows each run until it is over. A job on one of GitHub's own machines is reported, unless the
 dispatcher started it: the run must be the first attempt of the `github_hosted`
 workflow, and its title (`run-name`) must contain the runner name of a dispatch of
-that repository that no other run has used. Nothing is cancelled. Public
+that repository that no other run has used. GitHub shows the title a moment late, so
+a run of that workflow without a known name is reported only after 2 minutes. Nothing is cancelled. Public
 repositories and runs before `since` are left out.
 
 `allowed` lists workflows that may use GitHub's machines on purpose, each as
@@ -169,6 +170,11 @@ It appears in the status (`watch`), in the Dispatch view, and in the metrics:
 `orchard_watch_last_ok_seconds`, the time when both checks last ran without a
 problem. Alert
 on both: when GitHub does not answer, the watch is blind.
+
+`orchard_github_month_usd` and `orchard_github_month_limit_usd` are the use of this
+month and its limit, as the status shows them, for an alert before it is used up.
+They are the estimate at list price, not billed money, and are missing while there is
+no fresh usage report or the `github` host is off.
 
 ## Agent protocol
 
