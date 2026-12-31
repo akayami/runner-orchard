@@ -251,6 +251,19 @@ func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {
 		unavailable(w, "metrics", err)
 		return
 	}
+	var hosted HostedState
+	if h := d.config.Plan.hosted(); h != nil {
+		now, err := d.store.Now(r.Context())
+		if err == nil {
+			hosted, err = d.store.hostedState(r.Context(), d.store.pool, h.Name, now)
+		}
+		if err != nil { // the other metrics matter more
+			log.Printf("metrics: github usage: %v", err)
+			hosted = HostedState{}
+		} else if hosted.Read != nil && now.Sub(*hosted.Read) > usageFresh {
+			hosted.Read = nil // an old report says nothing about today
+		}
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	if watch != nil {
 		ok := int64(0)
@@ -284,6 +297,9 @@ func (d *Dispatcher) metrics(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprintf(w, "orchard_stray_workflow_first_seconds{repository=\"%s\",workflow=\"%s\",ci_job=\"%s\",url=\"%s\"} %d\n",
 				label.Replace(s.Repository), label.Replace(s.Workflow), label.Replace(s.Job), label.Replace(s.URL), s.First.Unix())
 		}
+	}
+	if hosted.MonthLimitUSD > 0 && hosted.Read != nil {
+		fmt.Fprintf(w, "orchard_github_month_usd %g\norchard_github_month_limit_usd %g\n", hosted.MonthUSD, hosted.MonthLimitUSD)
 	}
 	for _, h := range hosts {
 		live := 0

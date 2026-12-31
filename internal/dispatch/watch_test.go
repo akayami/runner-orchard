@@ -156,6 +156,47 @@ func TestWatchKnowsItsOwnRuns(t *testing.T) {
 	}
 }
 
+// GitHub shows a new run without its title at first. It is read again, and is a
+// stray only when the title stays wrong.
+func TestWatchOwnRunWithoutItsTitleYet(t *testing.T) {
+	w := newWatch(t)
+	var name string
+	if err := w.pods[0].store.pool.QueryRow(t.Context(), `INSERT INTO dispatches (job_id, repository, job_name, host, slot, state, created, changed, claimed_at)
+		VALUES (1, 'example/app', 'x', 'github', 'a', 'claimed', now(), now(), now()) RETURNING runner_name`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	r := w.run("example/app", "runner.yml", "workflow_dispatch", time.Second, onGitHub("runner"))
+	title := func(text string) { w.github.set(func() { w.github.runs["example/app"][0].Title = text }) }
+	counted := func(want bool) { // always counted, and at last as our own
+		t.Helper()
+		var ours bool
+		if err := w.pods[0].store.pool.QueryRow(t.Context(), `SELECT ours FROM github_jobs WHERE job_id = $1`, r.ID*10).Scan(&ours); err != nil || ours != want {
+			t.Fatal(ours, err)
+		}
+	}
+	title("Orchard runner")
+	w.wantStrays("")
+	counted(false)
+	title("Runner " + name)
+	w.wantStrays("")
+	counted(true)
+	resp, err := http.Get(w.urls[0] + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(text), "\norchard_github_month_usd ") || !strings.Contains(string(text), "\norchard_github_month_limit_usd ") {
+		t.Fatalf("no month metrics:\n%s", text)
+	}
+	// One that is not ours: quiet while it is new, then reported.
+	w.run("example/app", "runner.yml", "workflow_dispatch", time.Second, onGitHub("runner"))
+	title("Runner by hand")
+	w.wantStrays("")
+	w.github.set(func() { w.github.runs["example/app"][0].Created = w.now.Add(-titleAfter) })
+	w.wantStrays("example/app/runner.yml:runner x1")
+}
+
 func TestWatchRerunOfOurRunIsAStray(t *testing.T) {
 	w := newWatch(t)
 	w.run("example/app", "runner.yml", "workflow_dispatch", 5*time.Minute, onGitHub("runner"))

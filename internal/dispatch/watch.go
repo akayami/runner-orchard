@@ -63,6 +63,9 @@ const (
 	watchTolerance = 2
 	// A job waits so long before it is reported as not served.
 	unservedAfter = 10 * time.Minute
+	// A new run of the dispatcher's own workflow may not have its title yet, by
+	// which it is known. So long it is read again before it counts as a stray.
+	titleAfter    = 2 * time.Minute
 	usageWorkflow = "(usage report)"
 )
 
@@ -257,7 +260,7 @@ func (d *Dispatcher) watchRepository(ctx context.Context, repo string, now time.
 		if *left >= 0 {
 			var jobs []fleet.RunJob
 			if jobs, err = d.github.RunJobs(ctx, repo, r.ID); err == nil {
-				err = d.store.saveRun(ctx, repo, r, jobs, d.config.Hosted)
+				err = d.store.saveRun(ctx, repo, r, jobs, d.config.Hosted, now)
 			}
 		}
 		if err != nil || *left < 0 { // remember it: it may leave the first page
@@ -371,12 +374,15 @@ func (s *Store) sawRun(ctx context.Context, q execer, repo string, r fleet.Run) 
 
 // saveRun records a run's jobs on GitHub's machines, and what they mean for the
 // strays.
-func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fleet.RunJob, hosted *Hosted) error {
+func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fleet.RunJob, hosted *Hosted, now time.Time) error {
 	return s.tx(ctx, func(tx pgx.Tx) error {
 		ours, err := startedByUs(ctx, tx, repo, r, hosted)
 		if err != nil {
 			return err
 		}
+		// Its jobs count in the limits at once, only the verdict waits.
+		untitled := !ours && r.Attempt <= 1 && hosted != nil && r.Event == "workflow_dispatch" &&
+			r.Workflow() == hosted.Workflow && now.Sub(r.Created) < titleAfter
 		allowed := s.watch != nil && s.watch.allows(repo, r)
 		var stray *Stray
 		unproven := []string{} // skipped jobs show no labels
@@ -397,7 +403,8 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 				_, err = tx.Exec(ctx, `DELETE FROM github_jobs WHERE job_id = $1`, j.ID)
 			} else {
 				_, err = tx.Exec(ctx, `INSERT INTO github_jobs (job_id, repository, started, minutes, ours) VALUES ($1, $2, $3, $4, $5)
-				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes`, j.ID, repo, at, j.Minutes(), own)
+				ON CONFLICT (job_id) DO UPDATE SET started = excluded.started, minutes = excluded.minutes,
+					ours = github_jobs.ours OR excluded.ours`, j.ID, repo, at, j.Minutes(), own)
 			}
 			if err != nil {
 				return err
@@ -409,6 +416,8 @@ func (s *Store) saveRun(ctx context.Context, repo string, r fleet.Run, jobs []fl
 			}
 		}
 		switch {
+		case untitled:
+			r.Status = "untitled" // not done: the next pass reads it again
 		case stray != nil:
 			err = s.addStray(ctx, tx, *stray)
 		case r.Status == "completed" && (r.Conclusion == "success" || r.Conclusion == "failure"):
